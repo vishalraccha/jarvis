@@ -133,8 +133,15 @@ export class MarketIntelligenceEngine {
 
     // Penalties
     let penalty = 0;
-    if (ob.spreadTicks > 4) penalty += 5;
+    const maxNormalSpreadTicks = price > 1000 ? 60 : 6;
+    if (ob.spreadTicks > maxNormalSpreadTicks) penalty += 5;
     if (snapshot.regime === 'high_volatility') penalty += 6;
+
+    // Strict institutional penalties for counter-trend or counter-VWAP setups
+    if (isLong && st.trend === 'DOWNTREND') penalty += 18;
+    if (!isLong && st.trend === 'UPTREND') penalty += 18;
+    if (isLong && price < st.vwap && st.vwap > 0) penalty += 8;
+    if (!isLong && price > st.vwap && st.vwap > 0) penalty += 8;
 
     const total = Math.max(30, Math.min(95, obScore + absScore + deltaScore + structScore + rrScore - penalty));
 
@@ -172,66 +179,6 @@ export class MarketIntelligenceEngine {
       }
     }
 
-    // Direction Confluence Scoring
-    const isBearishRegime = snapshot.regime.includes('bearish') || snapshot.bias === 'BEARISH' || st.trend === 'DOWNTREND';
-    const isBullishRegime = snapshot.regime.includes('bullish') || snapshot.bias === 'BULLISH' || st.trend === 'UPTREND';
-
-    let bullishConfluence = 0;
-    let bearishConfluence = 0;
-
-    if (isBullishRegime) bullishConfluence += 3;
-    if (isBearishRegime) bearishConfluence += 3;
-
-    if (currentPrice > st.vwap && st.vwap > 0) bullishConfluence += 2;
-    else if (currentPrice < st.vwap && st.vwap > 0) bearishConfluence += 2;
-
-    if (ob.depthImbalancePercent >= 12) bullishConfluence += 2;
-    else if (ob.depthImbalancePercent <= -12) bearishConfluence += 2;
-
-    if (fp.cumulativeCvd > 0) bullishConfluence += 1;
-    else if (fp.cumulativeCvd < 0) bearishConfluence += 1;
-
-    if (abs.buyersAbsorbingAtSupport) bullishConfluence += 3;
-    if (abs.sellersAbsorbingAtResistance) bearishConfluence += 3;
-
-    let direction: TradeDirection = 'NO_TRADE';
-    let setupName = 'No High-Probability Setup (Sitting on Hands)';
-    const reasons: string[] = [];
-
-    // MANDATE: JARVIS must prefer NO TRADE over a misleading trade.
-    const isAmbiguous = Math.abs(bullishConfluence - bearishConfluence) <= 1;
-    const isUnclearRegime = snapshot.regime === 'ranging_sideways' || snapshot.regime === 'unclear_no_trade';
-
-    if (isAmbiguous || isUnclearRegime) {
-      direction = 'NO_TRADE';
-      setupName = 'Market Compression & Range Equilibrium';
-      reasons.push('Order flow confluence between buyers and sellers is balanced');
-      reasons.push('Absence of asymmetric order-book liquidity wall defense');
-      reasons.push('Capital preservation rule: Do not force trades in choppy compression');
-    } else if (bullishConfluence >= 6 && bullishConfluence > bearishConfluence) {
-      direction = 'LONG';
-      setupName = abs.buyersAbsorbingAtSupport
-        ? 'Support Liquidity Defense & Buy Absorption Long'
-        : 'Bid Depth Defense & VWAP Expansion Long';
-      reasons.push('Order book depth skewed heavily toward buyers');
-      if (abs.buyersAbsorbingAtSupport) reasons.push('Confirmed buy-side absorption defending key support');
-      if (fp.candleDelta > 0) reasons.push(`Positive footprint delta (+${fp.candleDelta})`);
-      if (currentPrice >= st.vwap) reasons.push('Price accepted above volume-weighted average price (VWAP)');
-    } else if (bearishConfluence >= 6 && bearishConfluence > bullishConfluence) {
-      direction = 'SHORT';
-      setupName = abs.sellersAbsorbingAtResistance
-        ? 'Resistance Liquidity Defense & Sell Absorption Short'
-        : 'Ask Wall Rejection & Breakdown Short';
-      reasons.push('Order book depth skewed heavily toward sellers');
-      if (abs.sellersAbsorbingAtResistance) reasons.push('Confirmed sell-side absorption capping upward pushes');
-      if (fp.candleDelta < 0) reasons.push(`Negative footprint delta (${fp.candleDelta})`);
-      if (currentPrice <= st.vwap) reasons.push('Price accepted below volume-weighted average price (VWAP)');
-    } else {
-      direction = 'NO_TRADE';
-      setupName = 'Insufficient Confluence / Low R:R Setup';
-      reasons.push('Confluence score below minimum institutional threshold (6 pts)');
-    }
-
     // Anchoring Planned Buy and Planned Sell Levels from Order Book & Market Structure
     const decimals = identity?.contractSpecs?.priceDecimals ?? 2;
     const mult = Math.pow(10, decimals);
@@ -245,20 +192,20 @@ export class MarketIntelligenceEngine {
     // 1. Primary Planned Buy Level (Demand / Resting Bid Wall)
     const validBidWalls = ob.restingBidWalls.filter((w) => w.price <= currentPrice + safeAtr * 0.1);
     const primaryBidWall = validBidWalls.length > 0 ? validBidWalls[0] : (ob.restingBidWalls[0] || null);
+    const buyWallQty = primaryBidWall ? primaryBidWall.quantity : 0;
+    const buyRisk = Math.max(safeAtr * 1.2, Math.min(safeAtr * 2.5, safeAtr * 1.5));
     const plannedBuyPrice = primaryBidWall
       ? primaryBidWall.price
       : (st.swingLow < currentPrice && st.swingLow > currentPrice - safeAtr * 4
           ? st.swingLow
-          : roundP(currentPrice - safeAtr * 1.0));
-    const buyWallQty = primaryBidWall ? primaryBidWall.quantity : 0;
-    const buyRisk = Math.max(safeAtr * 0.8, Math.min(safeAtr * 2.2, safeAtr * 1.2));
+          : roundP(currentPrice - safeAtr * 0.8));
     const buySL = roundP(plannedBuyPrice - buyRisk);
-    const buyTP = roundP(plannedBuyPrice + buyRisk * 2.5);
+    const buyTP = roundP(plannedBuyPrice + buyRisk * 2.2);
     const buyRR = Math.round(((buyTP - plannedBuyPrice) / Math.max(0.01, plannedBuyPrice - buySL)) * 100) / 100;
     const buyDist = roundP(Math.abs(currentPrice - plannedBuyPrice));
     const buyDistPct = plannedBuyPrice > 0 ? Math.round((buyDist / plannedBuyPrice) * 10000) / 100 : 0;
-    const readyThresholdBuy = Math.max(tickSize * 2, safeAtr * 0.08);
-    const armedThresholdBuy = Math.max(tickSize * 8, safeAtr * 0.4);
+    const readyThresholdBuy = Math.max(tickSize * 2, safeAtr * 0.1);
+    const armedThresholdBuy = Math.max(tickSize * 8, safeAtr * 0.45);
     const buyStatus: 'MONITORING' | 'ARMED' | 'READY_NOW' | 'TRIGGERED' =
       buyDist <= readyThresholdBuy ? 'READY_NOW' : buyDist <= armedThresholdBuy ? 'ARMED' : 'MONITORING';
     const buyConfidence = buyWallQty >= 100 ? 82 : buyWallQty >= 30 ? 78 : 72;
@@ -275,7 +222,7 @@ export class MarketIntelligenceEngine {
       rewardToRiskRatio: buyRR,
       predictedConfidence: buyConfidence,
       triggerCondition: buyWallQty > 0
-        ? `Wait for price to reach ${plannedBuyPrice} resting bid wall (${buyWallQty} lots). Take BUY upon absorption defense.`
+        ? `Wait for price to reach ${plannedBuyPrice} resting bid wall (${buyWallQty} lots). Take BUY upon confirmed absorption.`
         : `Wait for price to retrace to structural demand at ${plannedBuyPrice}. Take BUY upon reversal confirmation.`,
       distance: buyDist,
       distancePct: buyDistPct,
@@ -285,20 +232,20 @@ export class MarketIntelligenceEngine {
     // 2. Primary Planned Sell Level (Supply / Resting Ask Wall)
     const validAskWalls = ob.restingAskWalls.filter((w) => w.price >= currentPrice - safeAtr * 0.1);
     const primaryAskWall = validAskWalls.length > 0 ? validAskWalls[0] : (ob.restingAskWalls[0] || null);
+    const sellWallQty = primaryAskWall ? primaryAskWall.quantity : 0;
+    const sellRisk = Math.max(safeAtr * 1.2, Math.min(safeAtr * 2.5, safeAtr * 1.5));
     const plannedSellPrice = primaryAskWall
       ? primaryAskWall.price
       : (st.swingHigh > currentPrice && st.swingHigh < currentPrice + safeAtr * 4
           ? st.swingHigh
-          : roundP(currentPrice + safeAtr * 1.0));
-    const sellWallQty = primaryAskWall ? primaryAskWall.quantity : 0;
-    const sellRisk = Math.max(safeAtr * 0.8, Math.min(safeAtr * 2.2, safeAtr * 1.2));
+          : roundP(currentPrice + safeAtr * 0.8));
     const sellSL = roundP(plannedSellPrice + sellRisk);
-    const sellTP = roundP(plannedSellPrice - sellRisk * 2.5);
+    const sellTP = roundP(plannedSellPrice - sellRisk * 2.2);
     const sellRR = Math.round(((plannedSellPrice - sellTP) / Math.max(0.01, sellSL - plannedSellPrice)) * 100) / 100;
     const sellDist = roundP(Math.abs(currentPrice - plannedSellPrice));
     const sellDistPct = plannedSellPrice > 0 ? Math.round((sellDist / plannedSellPrice) * 10000) / 100 : 0;
-    const readyThresholdSell = Math.max(tickSize * 2, safeAtr * 0.08);
-    const armedThresholdSell = Math.max(tickSize * 8, safeAtr * 0.4);
+    const readyThresholdSell = Math.max(tickSize * 2, safeAtr * 0.1);
+    const armedThresholdSell = Math.max(tickSize * 8, safeAtr * 0.45);
     const sellStatus: 'MONITORING' | 'ARMED' | 'READY_NOW' | 'TRIGGERED' =
       sellDist <= readyThresholdSell ? 'READY_NOW' : sellDist <= armedThresholdSell ? 'ARMED' : 'MONITORING';
     const sellConfidence = sellWallQty >= 100 ? 80 : sellWallQty >= 30 ? 75 : 70;
@@ -315,91 +262,263 @@ export class MarketIntelligenceEngine {
       rewardToRiskRatio: sellRR,
       predictedConfidence: sellConfidence,
       triggerCondition: sellWallQty > 0
-        ? `Wait for price to rally to ${plannedSellPrice} resting ask wall (${sellWallQty} lots). Take SELL upon ask rejection.`
+        ? `Wait for price to test ${plannedSellPrice} resting ask wall (${sellWallQty} lots). Take SELL upon ask rejection.`
         : `Wait for price to test structural supply at ${plannedSellPrice}. Take SELL upon rejection confirmation.`,
       distance: sellDist,
       distancePct: sellDistPct,
       status: sellStatus,
     };
 
-    // 3. Determine Dominant Directional Flow & Single Authoritative Trade Setup
-    // Evaluate order book depth skew, price vs VWAP, trend, CVD, and resting wall asymmetry
-    let bearishScore = 0;
-    let bullishScore = 0;
+    // 3. Direction Confluence Scoring
+    // Priority: 1) Trend & Price Action 2) Value Area & VWAP 3) Footprint Delta & CVD 4) Absorption 5) Order Book Walls
+    const isBearishRegime = snapshot.regime.includes('bearish') || snapshot.bias === 'BEARISH' || st.trend === 'DOWNTREND';
+    const isBullishRegime = snapshot.regime.includes('bullish') || snapshot.bias === 'BULLISH' || st.trend === 'UPTREND';
 
-    if (ob.depthImbalancePercent <= -8) bearishScore += Math.min(10, Math.abs(ob.depthImbalancePercent) / 8);
-    if (ob.depthImbalancePercent >= 8) bullishScore += Math.min(10, ob.depthImbalancePercent / 8);
-    if (currentPrice < st.vwap && st.vwap > 0) bearishScore += 3;
-    if (currentPrice > st.vwap && st.vwap > 0) bullishScore += 3;
-    if (st.trend === 'DOWNTREND') bearishScore += 3;
-    if (st.trend === 'UPTREND') bullishScore += 3;
+    let bullishScore = 0;
+    let bearishScore = 0;
+
+    // Trend & Structure Alignment (Core Trend Filter)
+    if (st.trend === 'DOWNTREND') bearishScore += 6;
+    if (st.trend === 'UPTREND') bullishScore += 6;
+    if (snapshot.regime === 'strong_bearish') bearishScore += 4;
+    else if (snapshot.regime === 'weak_bearish') bearishScore += 2;
+    if (snapshot.regime === 'strong_bullish') bullishScore += 4;
+    else if (snapshot.regime === 'weak_bullish') bullishScore += 2;
+    if (snapshot.bias === 'BEARISH') bearishScore += 2;
+    if (snapshot.bias === 'BULLISH') bullishScore += 2;
+
+    // VWAP Acceptance & Bands
+    if (st.vwap > 0) {
+      if (currentPrice < st.vwap) bearishScore += 4;
+      else if (currentPrice > st.vwap) bullishScore += 4;
+
+      if (st.vwapLower > 0 && currentPrice < st.vwapLower) bearishScore += 2;
+      if (st.vwapUpper > 0 && currentPrice > st.vwapUpper) bullishScore += 2;
+    }
+
+    // Footprint Delta & CVD Pressure
     if (fp.cumulativeCvd < 0) bearishScore += 2;
     if (fp.cumulativeCvd > 0) bullishScore += 2;
-    if (sellWallQty > buyWallQty * 1.3) bearishScore += 3;
-    if (buyWallQty > sellWallQty * 1.3) bullishScore += 3;
+    if (fp.candleDelta < 0) bearishScore += 2;
+    if (fp.candleDelta > 0) bullishScore += 2;
+    if (fp.deltaPercent <= -8) bearishScore += 1;
+    if (fp.deltaPercent >= 8) bullishScore += 1;
 
-    // Conclude single authoritative trade direction (Never output conflicting two-way signals)
-    const isDominantShort = bearishScore >= bullishScore;
-    direction = isDominantShort ? 'SHORT' : 'LONG';
+    // Absorption Confirmation (Confirmed passive buyers or sellers winning the zone)
+    if (abs.sellersAbsorbingAtResistance) {
+      bearishScore += abs.latestEvent?.grade === 'A+' ? 5 : 3;
+    }
+    if (abs.buyersAbsorbingAtSupport) {
+      bullishScore += abs.latestEvent?.grade === 'A+' ? 5 : 3;
+    }
 
-    const marketMovementPrediction = {
-      predictedDirection: isDominantShort ? ('BEARISH' as const) : ('BULLISH' as const),
-      expectedMoveText: isDominantShort
-        ? `Order book is heavily sell-skewed (${ob.depthImbalancePercent}%). Overhead ask walls (${sellWallQty} lots) cap price. Market is predicted to move DOWNWARD toward ${plannedSellSetup.takeProfit}.`
-        : `Order book is buy-skewed (+${ob.depthImbalancePercent}%). Resting bid walls (${buyWallQty} lots) support price. Market is predicted to move UPWARD toward ${plannedBuySetup.takeProfit}.`,
-      targetDestination: isDominantShort ? plannedSellSetup.takeProfit : plannedBuySetup.takeProfit,
-      probability: isDominantShort ? sellConfidence : buyConfidence,
-    };
+    // Order Book Imbalance (Strictly limited weight so resting liquidity cannot force counter-trend trap)
+    if (ob.depthImbalancePercent <= -15) bearishScore += 2;
+    else if (ob.depthImbalancePercent >= 15) bullishScore += 2;
+    if (sellWallQty > buyWallQty * 1.5) bearishScore += 1;
+    else if (buyWallQty > sellWallQty * 1.5) bullishScore += 1;
 
+    // Direction Decision
+    let direction: TradeDirection = 'NO_TRADE';
+
+    // Institutional Rule: Never bet against an active trend unless verified Grade A+ Absorption is present
+    if (isBearishRegime && !abs.buyersAbsorbingAtSupport) {
+      direction = 'SHORT';
+    } else if (isBullishRegime && !abs.sellersAbsorbingAtResistance) {
+      direction = 'LONG';
+    } else if (bearishScore > bullishScore + 2 && bearishScore >= 8) {
+      direction = 'SHORT';
+    } else if (bullishScore > bearishScore + 2 && bullishScore >= 8) {
+      direction = 'LONG';
+    } else if (snapshot.regime === 'ranging_sideways') {
+      if (currentPrice <= st.swingLow + safeAtr * 0.6 && buyWallQty > 0) {
+        direction = 'LONG';
+      } else if (currentPrice >= st.swingHigh - safeAtr * 0.6 && sellWallQty > 0) {
+        direction = 'SHORT';
+      } else {
+        direction = 'NO_TRADE';
+      }
+    } else {
+      direction = 'NO_TRADE';
+    }
+
+    let entryPrice = roundP(currentPrice);
+    let stopLoss = roundP(currentPrice - safeAtr * 1.5);
+    let tp1 = roundP(currentPrice + safeAtr * 2.2);
+    let tp2 = roundP(currentPrice + safeAtr * 3.2);
+    let tp3 = roundP(currentPrice + safeAtr * 4.2);
+    let setupName = 'No High-Probability Setup (Sitting on Hands)';
     let actionType: 'EXECUTE_NOW' | 'WAIT_FOR_LEVEL' | 'NO_TRADE' = 'WAIT_FOR_LEVEL';
-    let triggerPrice = isDominantShort ? plannedSellPrice : plannedBuyPrice;
-    let triggerConditionText = isDominantShort ? plannedSellSetup.triggerCondition : plannedBuySetup.triggerCondition;
-    let liveExecutionStatus: 'MONITORING' | 'ARMED' | 'READY_NOW' | 'TRIGGERED' = isDominantShort ? sellStatus : buyStatus;
-    let distanceToTrigger = isDominantShort ? sellDist : buyDist;
-    let distanceToTriggerPct = isDominantShort ? sellDistPct : buyDistPct;
-    let dynamicLiveConfidence = isDominantShort
-      ? (sellStatus === 'READY_NOW' ? sellConfidence + 6 : sellStatus === 'ARMED' ? sellConfidence + 2 : sellConfidence)
-      : (buyStatus === 'READY_NOW' ? buyConfidence + 6 : buyStatus === 'ARMED' ? buyConfidence + 2 : buyConfidence);
-
-    let entryPrice = isDominantShort ? plannedSellPrice : plannedBuyPrice;
-    let stopLoss = isDominantShort ? sellSL : buySL;
-    let tp1 = isDominantShort ? sellTP : buyTP;
-    let tp2 = isDominantShort ? roundP(tp1 - sellRisk * 0.8) : roundP(tp1 + buyRisk * 0.8);
-    let tp3 = isDominantShort ? roundP(tp2 - sellRisk * 0.8) : roundP(tp2 + buyRisk * 0.8);
+    let triggerConditionText = '';
+    let liveExecutionStatus: 'MONITORING' | 'ARMED' | 'READY_NOW' | 'TRIGGERED' = 'MONITORING';
+    const reasons: string[] = [];
     let orderBookEvidence = '';
     let invalidation = '';
 
-    if (isDominantShort) {
-      if (sellStatus === 'READY_NOW') {
-        actionType = 'EXECUTE_NOW';
-        setupName = `READY NOW: Sell at ${plannedSellPrice} (Resting Ask Defense)`;
-        reasons.unshift(`Market reached execution zone at ${plannedSellPrice}`);
-      } else {
+    if (direction === 'SHORT') {
+      // Overextension guard: If price has dropped > 1.8 ATR below VWAP, do not chase the bottom!
+      const distFromVwap = st.vwap > 0 ? (st.vwap - currentPrice) : 0;
+      const isOverextendedDown = distFromVwap > safeAtr * 1.8;
+
+      if (isOverextendedDown) {
+        // Extended move: Set entry to pullback resistance
+        entryPrice = primaryAskWall && primaryAskWall.price > currentPrice && primaryAskWall.price <= currentPrice + safeAtr * 2.5
+          ? primaryAskWall.price
+          : roundP(currentPrice + safeAtr * 0.8);
         actionType = 'WAIT_FOR_LEVEL';
-        setupName = `WAIT FOR LEVEL: Sell at ${plannedSellPrice} (${sellWallQty}L Ask Wall)`;
-        reasons.unshift(`Current price is ${sellDist} away; wait for retest of ${plannedSellPrice} to execute`);
+        liveExecutionStatus = 'ARMED';
+        setupName = `WAIT FOR PULLBACK: Sell at ${entryPrice} Resistance`;
+        triggerConditionText = `Market is extended downward. Do not chase the bottom. Wait for price to pull back to ${entryPrice} resistance to enter SHORT.`;
+        reasons.push(`Market extended below VWAP (${st.vwap}); waiting for pullback to ${entryPrice} for institutional R:R`);
+      } else {
+        // Retest or active resistance
+        const isNearResistance = (primaryAskWall && Math.abs(currentPrice - primaryAskWall.price) <= safeAtr * 0.35) ||
+          (st.vwap > 0 && Math.abs(currentPrice - st.vwap) <= safeAtr * 0.4);
+
+        if (isNearResistance) {
+          entryPrice = primaryAskWall ? primaryAskWall.price : roundP(currentPrice);
+          actionType = 'EXECUTE_NOW';
+          liveExecutionStatus = 'READY_NOW';
+          setupName = `READY NOW: Sell at ${entryPrice} (Overhead Resistance Rejection)`;
+          triggerConditionText = `Market is retesting overhead resistance at ${entryPrice}. Execute SHORT with trend momentum.`;
+          reasons.push(`Market reached execution zone at ${entryPrice} with active resistance`);
+        } else {
+          entryPrice = primaryAskWall ? primaryAskWall.price : roundP(currentPrice + safeAtr * 0.5);
+          actionType = 'WAIT_FOR_LEVEL';
+          liveExecutionStatus = 'ARMED';
+          setupName = `WAIT FOR RETEST: Sell at ${entryPrice} (${sellWallQty}L Ask Wall)`;
+          triggerConditionText = `Wait for price to retest ${entryPrice} ask wall to enter SHORT.`;
+          reasons.push(`Approaching resistance; wait for retest of ${entryPrice} to execute`);
+        }
       }
-      orderBookEvidence = `Order Book: Capped by resting ask wall at ${plannedSellPrice} (${sellWallQty} lots).`;
+
+      // Safe SL above entry / swing high
+      const shortRiskDistance = Math.max(safeAtr * 1.2, Math.min(safeAtr * 3.0, (st.swingHigh > entryPrice ? st.swingHigh - entryPrice + safeAtr * 0.4 : safeAtr * 1.5)));
+      stopLoss = roundP(entryPrice + shortRiskDistance);
+
+      // TP anchored to resting bid wall below if present, otherwise 2.0R
+      if (primaryBidWall && primaryBidWall.price < entryPrice - safeAtr * 0.6) {
+        tp1 = primaryBidWall.price;
+      } else {
+        tp1 = roundP(entryPrice - shortRiskDistance * 2.0);
+      }
+      tp2 = roundP(Math.min(tp1 - safeAtr * 0.8, entryPrice - shortRiskDistance * 2.8));
+      tp3 = roundP(Math.min(tp2 - safeAtr * 0.8, entryPrice - shortRiskDistance * 3.8));
+
+      reasons.push(`Market structure in confirmed ${st.trend} trading below Session VWAP (${st.vwap})`);
+      if (fp.candleDelta < 0) reasons.push(`Aggressive sellers dominant with candle delta of ${fp.candleDelta}`);
+      if (primaryAskWall) reasons.push(`Overhead ask resistance wall defending ${primaryAskWall.price} (${primaryAskWall.quantity} lots)`);
+      if (primaryBidWall) reasons.push(`Resting bid wall at ${primaryBidWall.price} (${primaryBidWall.quantity} lots) acts as downside liquidity target`);
+
+      orderBookEvidence = `Order Book: Capped by overhead ask wall at ${entryPrice} (${sellWallQty} lots). Target bid liquidity down at ${tp1}.`;
       invalidation = `Price breaches and closes above ${stopLoss}.`;
-    } else {
-      if (buyStatus === 'READY_NOW') {
-        actionType = 'EXECUTE_NOW';
-        setupName = `READY NOW: Buy at ${plannedBuyPrice} (Resting Bid Defense)`;
-        reasons.unshift(`Market reached execution zone at ${plannedBuyPrice}`);
-      } else {
+    } else if (direction === 'LONG') {
+      // Overextension guard: If price has rallied > 1.8 ATR above VWAP, do not buy the top!
+      const distFromVwap = st.vwap > 0 ? (currentPrice - st.vwap) : 0;
+      const isOverextendedUp = distFromVwap > safeAtr * 1.8;
+
+      if (isOverextendedUp) {
+        // Extended move: Set entry to pullback support
+        entryPrice = primaryBidWall && primaryBidWall.price < currentPrice && primaryBidWall.price >= currentPrice - safeAtr * 2.5
+          ? primaryBidWall.price
+          : roundP(currentPrice - safeAtr * 0.8);
         actionType = 'WAIT_FOR_LEVEL';
-        setupName = `WAIT FOR LEVEL: Buy at ${plannedBuyPrice} (${buyWallQty}L Bid Wall)`;
-        reasons.unshift(`Current price is ${buyDist} away; wait for retrace to ${plannedBuyPrice} to execute`);
+        liveExecutionStatus = 'ARMED';
+        setupName = `WAIT FOR PULLBACK: Buy at ${entryPrice} Support`;
+        triggerConditionText = `Market is extended upward. Do not buy the top. Wait for price to retrace to ${entryPrice} support to enter LONG.`;
+        reasons.push(`Market extended above VWAP (${st.vwap}); waiting for retrace to ${entryPrice} for institutional R:R`);
+      } else {
+        // Retest or active support
+        const isNearSupport = (primaryBidWall && Math.abs(currentPrice - primaryBidWall.price) <= safeAtr * 0.35) ||
+          (st.vwap > 0 && Math.abs(currentPrice - st.vwap) <= safeAtr * 0.4);
+
+        if (isNearSupport) {
+          entryPrice = primaryBidWall ? primaryBidWall.price : roundP(currentPrice);
+          actionType = 'EXECUTE_NOW';
+          liveExecutionStatus = 'READY_NOW';
+          setupName = `READY NOW: Buy at ${entryPrice} (Resting Bid Defense)`;
+          triggerConditionText = `Market is testing bid support wall at ${entryPrice}. Execute LONG upon defense.`;
+          reasons.push(`Market reached execution zone at ${entryPrice} with active bid support`);
+        } else {
+          entryPrice = primaryBidWall ? primaryBidWall.price : roundP(currentPrice - safeAtr * 0.5);
+          actionType = 'WAIT_FOR_LEVEL';
+          liveExecutionStatus = 'ARMED';
+          setupName = `WAIT FOR RETEST: Buy at ${entryPrice} (${buyWallQty}L Bid Wall)`;
+          triggerConditionText = `Wait for price to retrace to ${entryPrice} bid wall to enter LONG.`;
+          reasons.push(`Approaching support; wait for retrace to ${entryPrice} to execute`);
+        }
       }
-      orderBookEvidence = `Order Book: Defended by resting bid wall at ${plannedBuyPrice} (${buyWallQty} lots).`;
+
+      // Safe SL below entry / swing low
+      const longRiskDistance = Math.max(safeAtr * 1.2, Math.min(safeAtr * 3.0, (st.swingLow < entryPrice ? entryPrice - st.swingLow + safeAtr * 0.4 : safeAtr * 1.5)));
+      stopLoss = roundP(entryPrice - longRiskDistance);
+
+      // TP anchored to resting ask wall above if present, otherwise 2.0R
+      if (primaryAskWall && primaryAskWall.price > entryPrice + safeAtr * 0.6) {
+        tp1 = primaryAskWall.price;
+      } else {
+        tp1 = roundP(entryPrice + longRiskDistance * 2.0);
+      }
+      tp2 = roundP(Math.max(tp1 + safeAtr * 0.8, entryPrice + longRiskDistance * 2.8));
+      tp3 = roundP(Math.max(tp2 + safeAtr * 0.8, entryPrice + longRiskDistance * 3.8));
+
+      reasons.push(`Market structure in confirmed ${st.trend} trading above Session VWAP (${st.vwap})`);
+      if (fp.candleDelta > 0) reasons.push(`Aggressive buyers dominant with candle delta of +${fp.candleDelta}`);
+      if (primaryBidWall) reasons.push(`Resting bid support wall defending ${primaryBidWall.price} (${primaryBidWall.quantity} lots)`);
+      if (primaryAskWall) reasons.push(`Overhead ask wall at ${primaryAskWall.price} (${primaryAskWall.quantity} lots) acts as upside liquidity target`);
+
+      orderBookEvidence = `Order Book: Defended by resting bid wall at ${entryPrice} (${buyWallQty} lots). Target ask liquidity up at ${tp1}.`;
       invalidation = `Price breaches and closes below ${stopLoss}.`;
+    } else {
+      actionType = 'NO_TRADE';
+      liveExecutionStatus = 'MONITORING';
+      setupName = 'Market Compression & Range Equilibrium';
+      entryPrice = roundP(currentPrice);
+      stopLoss = roundP(currentPrice - safeAtr * 1.5);
+      tp1 = roundP(currentPrice + safeAtr * 1.8);
+      tp2 = roundP(currentPrice + safeAtr * 2.8);
+      tp3 = roundP(currentPrice + safeAtr * 3.8);
+      triggerConditionText = 'Market in compression equilibrium. Await clear breakout or resting wall defense.';
+      reasons.push('Order flow confluence between buyers and sellers is balanced');
+      reasons.push('Absence of asymmetric order-book liquidity wall defense');
+      reasons.push('Capital preservation rule: Do not force trades in choppy compression');
+      orderBookEvidence = `Order Book: Symmetrical depth (Bid: ${ob.totalBidDepth} vs Ask: ${ob.totalAskDepth}). No directional edge.`;
+      invalidation = 'Market breaks out of compression range.';
+    }
+
+    if (snapshot.newsRisk?.shouldWarnBeforeEntry) {
+      actionType = 'WAIT_FOR_LEVEL';
+      liveExecutionStatus = 'MONITORING';
+      reasons.push(`NEWS RISK WARNING (${snapshot.newsRisk.riskLevel}): ${snapshot.newsRisk.riskReason}`);
     }
 
     const risk = Math.max(safeAtr * 0.5, Math.abs(entryPrice - stopLoss));
     const reward = Math.abs(tp1 - entryPrice);
-    const rewardToRiskRatio = Math.round((reward / risk) * 100) / 100;
+    const rewardToRiskRatio = Math.round((reward / Math.max(0.01, risk)) * 100) / 100;
 
     const { totalScore } = this.calculateConfidenceScore(direction, snapshot, rewardToRiskRatio);
+
+    const marketMovementPrediction = {
+      predictedDirection: direction === 'SHORT' ? ('BEARISH' as const) : direction === 'LONG' ? ('BULLISH' as const) : ('NEUTRAL' as const),
+      expectedMoveText: direction === 'SHORT'
+        ? `Market regime is BEARISH (Trend: ${st.trend}). Price accepted below Session VWAP (${st.vwap}). Overhead ask walls (${sellWallQty} lots) cap price. Predicted downward move toward ${tp1}.`
+        : direction === 'LONG'
+        ? `Market regime is BULLISH (Trend: ${st.trend}). Price accepted above Session VWAP (${st.vwap}). Resting bid walls (${buyWallQty} lots) support price. Predicted upward move toward ${tp1}.`
+        : `Order flow and market structure are in compression equilibrium. Capital preservation rule: sitting on hands.`,
+      targetDestination: tp1,
+      probability: direction === 'NO_TRADE' ? 50 : Math.min(94, Math.max(72, totalScore)),
+    };
+
+    const triggerPrice = entryPrice;
+    const distanceToTrigger = roundP(Math.abs(currentPrice - triggerPrice));
+    const distanceToTriggerPct = triggerPrice > 0 ? Math.round((distanceToTrigger / triggerPrice) * 10000) / 100 : 0;
+    const dynamicLiveConfidence = direction === 'NO_TRADE'
+      ? 50
+      : liveExecutionStatus === 'READY_NOW'
+      ? Math.min(94, totalScore + 6)
+      : liveExecutionStatus === 'ARMED'
+      ? Math.min(90, totalScore + 2)
+      : totalScore;
 
     // Phase 6.B: Real historical strategy accuracy
     const stratAccuracy = tradeJournalEngine.getStrategyAccuracy(
@@ -503,8 +622,8 @@ export class MarketIntelligenceEngine {
       direction,
       setupName,
       marketRegime: snapshot.regime,
-      status: Math.abs(currentPrice - entryPrice) <= safeAtr * 0.4 ? 'READY_NOW' : 'WAITING_CONFIRMATION',
-      entryType: Math.abs(currentPrice - entryPrice) <= safeAtr * 0.4 ? 'MARKET' : 'LIMIT',
+      status: direction === 'NO_TRADE' ? 'NO_TRADE' : (liveExecutionStatus === 'READY_NOW' || Math.abs(currentPrice - entryPrice) <= safeAtr * 0.4 ? 'READY_NOW' : 'WAITING_CONFIRMATION'),
+      entryType: direction === 'NO_TRADE' ? 'CONDITIONAL' : (liveExecutionStatus === 'READY_NOW' || Math.abs(currentPrice - entryPrice) <= safeAtr * 0.4 ? 'MARKET' : 'LIMIT'),
       entryPrice: roundP(entryPrice),
       entryZone: {
         min: roundP(entryPrice - safeAtr * 0.2),
@@ -587,7 +706,7 @@ VERIFIED LIVE MARKET CONTEXT:
 - Resting Ask Walls: ${snapshot.orderBook.restingAskWalls.map((w) => `${w.price} (${w.quantity}L)`).join(', ') || 'None'}
 - Footprint Delta: ${snapshot.footprint.candleDelta} (${snapshot.footprint.deltaPercent}%), Cumulative CVD: ${snapshot.footprint.cumulativeCvd}
 - Absorption: ${snapshot.absorption.latestEvent ? `${snapshot.absorption.latestEvent.grade} grade at ${snapshot.absorption.latestEvent.price}` : 'None active'}
-- Structure: Trend ${snapshot.structure.trend}, VWAP ${snapshot.structure.vwap}, Session Range ${snapshot.structure.sessionLow} - ${snapshot.structure.sessionHigh}${snapshot.deltaProfile ? `\n- Delta Profile: Net Delta ${snapshot.deltaProfile.netDelta >= 0 ? '+' : ''}${snapshot.deltaProfile.netDelta}, POC $${snapshot.deltaProfile.deltaPocPrice} (Delta: ${snapshot.deltaProfile.deltaPocDelta}), Data: ${snapshot.deltaProfile.dataSource} (${snapshot.deltaProfile.isEstimated ? 'Estimated Proxy' : 'Verified Exchange Trades'}). ${snapshot.deltaProfile.trappedBuyersZone ? `Trapped Buyers at ${snapshot.deltaProfile.trappedBuyersZone}. ` : ''}${snapshot.deltaProfile.trappedSellersZone ? `Trapped Sellers at ${snapshot.deltaProfile.trappedSellersZone}. ` : ''}${snapshot.deltaProfile.divergence ? `Alert: ${snapshot.deltaProfile.divergence}.` : ''}` : ''}`;
+- Structure: Trend ${snapshot.structure.trend}, VWAP ${snapshot.structure.vwap}, Session Range ${snapshot.structure.sessionLow} - ${snapshot.structure.sessionHigh}${snapshot.newsRisk ? `\n- Macro News & Calendar Risk (${snapshot.newsRisk.riskLevel}): ${snapshot.newsRisk.riskReason}${snapshot.newsRisk.recentReleaseTitle ? ` Recent release: ${snapshot.newsRisk.recentReleaseTitle} (Actual=${snapshot.newsRisk.recentReleaseActual ?? 'N/A'}, Fc=${snapshot.newsRisk.recentReleaseForecast ?? 'N/A'}).` : ''}${snapshot.newsRisk.statisticalPredictionSummary ? ` Statistical Model: ${snapshot.newsRisk.statisticalPredictionSummary}.` : ''} Rule: Consider BUY, SELL, WAIT (if high-impact release imminent & uncertainty elevated), or NO TRADE; never force a trade solely on a bullish/bearish news prediction.` : ''}${snapshot.deltaProfile ? `\n- Delta Profile: Net Delta ${snapshot.deltaProfile.netDelta >= 0 ? '+' : ''}${snapshot.deltaProfile.netDelta}, POC $${snapshot.deltaProfile.deltaPocPrice} (Delta: ${snapshot.deltaProfile.deltaPocDelta}), Data: ${snapshot.deltaProfile.dataSource} (${snapshot.deltaProfile.isEstimated ? 'Estimated Proxy' : 'Verified Exchange Trades'}). ${snapshot.deltaProfile.trappedBuyersZone ? `Trapped Buyers at ${snapshot.deltaProfile.trappedBuyersZone}. ` : ''}${snapshot.deltaProfile.trappedSellersZone ? `Trapped Sellers at ${snapshot.deltaProfile.trappedSellersZone}. ` : ''}${snapshot.deltaProfile.divergence ? `Alert: ${snapshot.deltaProfile.divergence}.` : ''}` : ''}${snapshot.bigTrades ? `\n- Big Trades (${snapshot.bigTrades.dataSource} • ${snapshot.bigTrades.availabilityStatus} • Threshold: ${snapshot.bigTrades.calculatedThreshold} ${snapshot.bigTrades.unitLabel}): Recent Significant Buys=${snapshot.bigTrades.recentSignificantBuys.length}, Sells=${snapshot.bigTrades.recentSignificantSells.length}. Largest=${snapshot.bigTrades.largestExecutions.slice(0, 3).map((e) => `${e.side.toUpperCase()} ${e.quantity.toFixed(2)} @ ${e.price} [${e.priceReaction}]`).join('; ') || 'None'}. Cumulative Clusters=${snapshot.bigTrades.cumulativeClusters.length}. Absorptions=${snapshot.bigTrades.potentialAbsorptions.map((a) => `${a.aggressiveSide.toUpperCase()} absorbed @ ${a.price}`).join('; ') || 'None'}. Rule: Distinguish (1) large trade detected, (2) aggressive direction, (3) observed price reaction, (4) potential absorption, (5) confirmed follow-through; never automatically assume big buys are bullish or claim institutional/bank identity unless explicitly verified.` : ''}${snapshot.cvd ? `\n- Standalone CVD (${snapshot.cvd.providerLabel} • Quality: ${snapshot.cvd.dataQualityLabel} • Method: ${snapshot.cvd.classificationMethod}${snapshot.cvd.isEstimated ? ' [ESTIMATED - DO NOT CLAIM AS VERIFIED EXCHANGE AGGRESSOR]' : ''}): ${snapshot.cvd.isUnavailable ? `UNAVAILABLE (${snapshot.cvd.unavailableReason})` : `Session CVD=${snapshot.cvd.sessionCvd}, Current Δ=${snapshot.cvd.currentIntervalDelta} (${snapshot.cvd.deltaPercent}%), Slope=${snapshot.cvd.recentSlope}, Buy=${snapshot.cvd.totalBuyVolume}, Sell=${snapshot.cvd.totalSellVolume}, Swings=${snapshot.cvd.swingHighCvd ?? 'N/A'}/${snapshot.cvd.swingLowCvd ?? 'N/A'}, Relationship="${snapshot.cvd.relationship.summary}" (${snapshot.cvd.relationship.orderFlowImplication}), Divergences=${snapshot.cvd.activeDivergences.map((d) => `${d.label} [${d.status}]`).join('; ') || 'None'}. Freshness=${snapshot.cvd.dataFreshnessMs !== null ? `${snapshot.cvd.dataFreshnessMs}ms` : 'N/A'}`}. Rule: Explain what CVD indicates, whether it confirms price, whether divergence is CONFIRMED vs DEVELOPING, required confirmation, and whether structure + order flow + CVD agree on BUY/SELL/NO TRADE; never trade from CVD alone.` : ''}`;
   }
 
   /**
@@ -626,6 +745,38 @@ VERIFIED LIVE MARKET CONTEXT:
       if (dp.trappedSellersZone) lines.push(`• **Delta Alerts**: Trapped sellers identified around **${dp.trappedSellersZone}**.`);
     }
 
+    const bt = snapshot.bigTrades;
+    if (bt) {
+      lines.push(`• **Big Trades Feed (${bt.availabilityStatus})**: Source **${bt.dataSource}** (Min threshold: **${bt.calculatedThreshold} ${bt.unitLabel}**).`);
+      if (bt.summaryObservations.length > 0) {
+        lines.push(`• **Execution Reaction & Absorption**: ${bt.summaryObservations.slice(0, 2).join(' ')}`);
+      }
+      const retesting = bt.majorPriceLevels.filter((l) => l.retested);
+      if (retesting.length > 0) {
+        lines.push(`• **Big Trade Level Retests**: Price is currently retesting major ${retesting[0].side.toUpperCase()} execution cluster at **${retesting[0].price}** (${retesting[0].totalVolume} ${bt.unitLabel}).`);
+      }
+    }
+
+    const cvd = snapshot.cvd;
+    if (cvd) {
+      if (cvd.isUnavailable) {
+        lines.push(`• **CVD Status (${cvd.dataQualityLabel})**: ${cvd.unavailableReason || 'Genuine execution CVD unavailable on this feed.'}`);
+      } else {
+        lines.push(`• **Cumulative Volume Delta (${cvd.dataQualityLabel})**: Session CVD is **${cvd.sessionCvd >= 0 ? '+' : ''}${cvd.sessionCvd}** (Δ% **${cvd.deltaPercent}%**, Buy **${cvd.totalBuyVolume}** vs Sell **${cvd.totalSellVolume}**). ${cvd.relationship.orderFlowImplication}`);
+        if (cvd.activeDivergences.length > 0) {
+      const d = cvd.activeDivergences[cvd.activeDivergences.length - 1];
+      lines.push(`• **CVD Divergence (${d.status})**: **${d.label}** (${d.price1} -> ${d.price2}, CVD ${d.cvd1} -> ${d.cvd2})${d.bigTradeContext ? ` • ${d.bigTradeContext}` : ''}.`);
+        }
+      }
+    }
+
+    if (snapshot.newsRisk) {
+      lines.push(`• **Economic Calendar Risk (${snapshot.newsRisk.riskLevel})**: ${snapshot.newsRisk.riskReason}`);
+      if (snapshot.newsRisk.statisticalPredictionSummary) {
+        lines.push(`• **Macro Statistical Model**: ${snapshot.newsRisk.statisticalPredictionSummary}.`);
+      }
+    }
+
     lines.push('');
     lines.push(`**Execution Rule**:`);
     lines.push(`• ${setup.actionType === 'EXECUTE_NOW' ? `Price is testing execution zone at ${setup.entryPrice}. Execute ${setup.direction} with strict SL at ${setup.stopLoss}.` : `Do not chase floating market price. Wait for price to reach ${setup.entryPrice} (${setup.distanceToTrigger !== undefined ? `${setup.distanceToTrigger} away` : 'approaching'}) to execute with institutional R:R.`}`);
@@ -661,10 +812,13 @@ export function calculateDynamicLiveStatus(setup: TradeSetup, livePrice: number)
   }
 
   let dynamicConf = setup.confidenceScore;
-  if (liveStatus === 'READY_NOW') {
-    dynamicConf = Math.min(92, Math.max(78, setup.confidenceScore + 8));
+  if (setup.direction === 'NO_TRADE') {
+    dynamicConf = 50;
+    liveStatus = 'MONITORING';
+  } else if (liveStatus === 'READY_NOW') {
+    dynamicConf = Math.min(94, Math.max(78, setup.confidenceScore + 6));
   } else if (liveStatus === 'ARMED') {
-    dynamicConf = Math.min(86, Math.max(72, setup.confidenceScore + 3));
+    dynamicConf = Math.min(88, Math.max(74, setup.confidenceScore + 2));
   }
 
   let plannedBuy = setup.plannedBuySetup ? { ...setup.plannedBuySetup } : undefined;

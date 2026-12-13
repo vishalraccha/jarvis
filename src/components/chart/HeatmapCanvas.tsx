@@ -10,23 +10,19 @@ import React, { useEffect, useRef, useCallback, useMemo } from 'react';
 import { IChartApi, ISeriesApi } from 'lightweight-charts';
 import { HeatmapEngine } from '../../services/heatmap/HeatmapEngine';
 import { OrderBookManager } from '../../services/orderbook/OrderBookManager';
-import { TradeBubbleManager } from '../../services/bubbles/TradeBubbleManager';
 import { LiquidityShiftDetector } from '../../services/heatmap/LiquidityShiftDetector';
 import { ColorMapEngine } from '../../services/heatmap/ColorMap';
-import { BubbleSettings, HeatmapSettings, LiquidityZone, TradeBubble } from '../../types/heatmap';
+import { HeatmapSettings, LiquidityZone } from '../../types/heatmap';
 
 interface HeatmapCanvasProps {
   chart: IChartApi | null;
   series: ISeriesApi<'Candlestick'> | null;
   orderBook: OrderBookManager;
   heatmapEngine: HeatmapEngine;
-  bubbleManager?: TradeBubbleManager;
   shiftDetector?: LiquidityShiftDetector;
   colorMapEngine: ColorMapEngine;
   heatmapSettings: HeatmapSettings;
-  bubbleSettings?: BubbleSettings;
   showHeatmap: boolean;
-  showBubbles?: boolean;
   showBestBidAsk: boolean;
   showShifts?: boolean;
   showDepthProfile?: boolean;
@@ -37,9 +33,8 @@ interface HeatmapCanvasProps {
   gexProfileWidth?: number;
   showCandles?: boolean;
   isFootprintActive?: boolean;
-  onHoverBubble?: (bubble: TradeBubble | null, screenX: number, screenY: number) => void;
+  subscribeChartRender?: (cb: () => void) => () => void;
   onHoverZone?: (zone: LiquidityZone | null, screenX: number, screenY: number) => void;
-  onUpdateBubbleCoords?: (coords: Array<{ bubble: TradeBubble; cx: number; cy: number; radius: number }>) => void;
   width: number;
   height: number;
 }
@@ -61,6 +56,7 @@ const HeatmapCanvasComponent: React.FC<HeatmapCanvasProps> = ({
   gexProfileWidth,
   showCandles = true,
   isFootprintActive = false,
+  subscribeChartRender,
   width,
   height,
 }) => {
@@ -539,20 +535,25 @@ const HeatmapCanvasComponent: React.FC<HeatmapCanvasProps> = ({
       }
     });
 
+    const unsubChartRender = subscribeChartRender ? subscribeChartRender(() => {
+      isDirtyRef.current = true;
+    }) : null;
+
     return () => {
       chart.timeScale().unsubscribeVisibleTimeRangeChange(handleRangeChange);
       chart.timeScale().unsubscribeVisibleLogicalRangeChange(handleRangeChange);
       unsubHeatmap();
       unsubOrderBook();
+      if (unsubChartRender) unsubChartRender();
       if (interactionTimerRef.current) {
         window.clearTimeout(interactionTimerRef.current);
       }
     };
-  }, [chart, heatmapEngine, orderBook]);
+  }, [chart, heatmapEngine, orderBook, subscribeChartRender]);
 
   useEffect(() => {
     isDirtyRef.current = true;
-  }, [width, height, heatmapSettings, showHeatmap, showBestBidAsk, showCandles, showDepthProfile, depthProfileWidth, showDeltaProfile, deltaProfileWidth]);
+  }, [chart, series, width, height, heatmapSettings, showHeatmap, showBestBidAsk, showCandles, showDepthProfile, depthProfileWidth, showDeltaProfile, deltaProfileWidth]);
 
   return (
     <canvas

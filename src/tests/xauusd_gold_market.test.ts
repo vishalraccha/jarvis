@@ -11,9 +11,9 @@ import { GoldPriceDevAdapter } from '../services/exchange/GoldPriceDevAdapter';
 import { ComexAdapter } from '../services/exchange/ComexAdapter';
 import { OrderBookManager } from '../services/orderbook/OrderBookManager';
 import { FootprintEngine } from '../services/footprint/FootprintEngine';
-import { TradeBubbleManager } from '../services/bubbles/TradeBubbleManager';
+import { BigTradesEngine } from '../services/bigTrades/BigTradesEngine';
 import { HeatmapEngine } from '../services/heatmap/HeatmapEngine';
-import { DEFAULT_BUBBLE_SETTINGS } from '../types/settings';
+import { DEFAULT_BIG_TRADES_SETTINGS } from '../types/settings';
 
 describe('JARVIS XAUUSD Gold & Market Session Suite', () => {
   beforeEach(() => {
@@ -97,7 +97,7 @@ describe('JARVIS XAUUSD Gold & Market Session Suite', () => {
       expect(spot.supportsTrades).toBe(true);
       expect(spot.supportsHeatmap).toBe(true);
       expect(spot.supportsFootprint).toBe(true);
-      expect(spot.supportsBubbles).toBe(true);
+      expect(spot.supportsBigTrades).toBe(false);
 
       const vantage = InstrumentRegistry.getInstrument('XAUUSD_VANTAGE');
       expect(vantage.supportsOrderBook).toBe(true);
@@ -240,14 +240,20 @@ describe('JARVIS XAUUSD Gold & Market Session Suite', () => {
   });
 
   describe('4. State Isolation & Engine Resetting', () => {
-    it('resets order book, footprint, bubbles, and heatmap on instrument change', () => {
+    it('resets order book, footprint, big trades, and heatmap on instrument change', () => {
       const orderBook = new OrderBookManager(0.01);
       const footprint = new FootprintEngine('BTCUSDT', '5m', 10.0);
-      const bubbles = new TradeBubbleManager(DEFAULT_BUBBLE_SETTINGS);
+      const bigTrades = new BigTradesEngine({
+        ...DEFAULT_BIG_TRADES_SETTINGS,
+        enabled: true,
+        filterMode: 'manual',
+        manualMinVolume: 1,
+      });
+      bigTrades.setInstrument('BTCUSDT', 'binance', '5m', 0.01);
       const heatmap = new HeatmapEngine(250);
 
       // Simulate active state
-      bubbles.addTrade({
+      bigTrades.addTrade({
         id: '1',
         timestamp: Date.now(),
         price: 80000,
@@ -256,16 +262,17 @@ describe('JARVIS XAUUSD Gold & Market Session Suite', () => {
         side: 'buy',
         exchange: 'binance',
         symbol: 'BTCUSDT',
+        dataQuality: 'verified_exchange_trade',
       });
-      expect(bubbles.getVisibleBubbles(0, Date.now() + 100000).length).toBeGreaterThan(0);
+      expect(bigTrades.getVisibleEvents(0, Date.now() + 100000).length).toBeGreaterThan(0);
 
       // Reset state for new instrument
       orderBook.reset();
       heatmap.clear();
-      bubbles.clear();
+      bigTrades.clear();
       footprint.clear();
 
-      expect(bubbles.getVisibleBubbles(0, Date.now() + 100000).length).toBe(0);
+      expect(bigTrades.getVisibleEvents(0, Date.now() + 100000).length).toBe(0);
       expect(orderBook.getLevelsSnapshot().bids.size).toBe(0);
       expect(orderBook.getLevelsSnapshot().asks.size).toBe(0);
       expect(footprint.getAllCandles().length).toBe(0);

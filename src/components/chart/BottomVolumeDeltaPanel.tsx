@@ -15,6 +15,7 @@ interface BottomVolumeDeltaPanelProps {
   footprintEngine: FootprintEngine;
   settings: FootprintSettings;
   onUpdateSettings: (settings: Partial<FootprintSettings>) => void;
+  subscribeChartRender?: (cb: () => void) => () => void;
   width: number;
 }
 
@@ -23,6 +24,7 @@ const BottomVolumeDeltaPanelComponent: React.FC<BottomVolumeDeltaPanelProps> = (
   footprintEngine,
   settings,
   onUpdateSettings,
+  subscribeChartRender,
   width,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -31,10 +33,18 @@ const BottomVolumeDeltaPanelComponent: React.FC<BottomVolumeDeltaPanelProps> = (
   const [isMinimized, setIsMinimized] = useState<boolean>(settings.bottomPanelMinimized || false);
   const panelHeight = isMinimized ? 28 : (settings.bottomPanelHeight || 120);
 
-  // Mark dirty on prop changes
+  // Mark dirty on prop/chart changes
   useEffect(() => {
     isDirtyRef.current = true;
-  }, [settings, isMinimized, panelHeight, width]);
+  }, [chart, footprintEngine, settings, isMinimized, panelHeight, width]);
+
+  // Subscribe to parent chart candle redraw events
+  useEffect(() => {
+    if (!subscribeChartRender) return;
+    return subscribeChartRender(() => {
+      isDirtyRef.current = true;
+    });
+  }, [subscribeChartRender]);
 
   // Subscribe to FootprintEngine trade/candle events
   useEffect(() => {
@@ -57,12 +67,12 @@ const BottomVolumeDeltaPanelComponent: React.FC<BottomVolumeDeltaPanelProps> = (
     };
   }, [chart]);
 
-  const render = useCallback(() => {
+  const render = useCallback((): boolean => {
     const canvas = canvasRef.current;
-    if (!canvas || !chart || width <= 0 || !settings.showBottomPanel || isMinimized) return;
+    if (!canvas || !chart || width <= 0 || !settings.showBottomPanel || isMinimized) return false;
 
     const ctx = canvas.getContext('2d');
-    if (!ctx) return;
+    if (!ctx) return false;
 
     const dpr = Math.min(window.devicePixelRatio || 1, 2.0);
     const drawHeight = panelHeight - 28; // minus header
@@ -78,7 +88,7 @@ const BottomVolumeDeltaPanelComponent: React.FC<BottomVolumeDeltaPanelProps> = (
     const range = chart.timeScale().getVisibleRange();
     if (!range || (range.to as number) <= (range.from as number)) {
       ctx.restore();
-      return;
+      return false;
     }
 
     const tFromSec = range.from as number;
@@ -86,7 +96,7 @@ const BottomVolumeDeltaPanelComponent: React.FC<BottomVolumeDeltaPanelProps> = (
     const visibleCandles = footprintEngine.getVisibleCandles(tFromSec, tToSec);
     if (visibleCandles.length === 0) {
       ctx.restore();
-      return;
+      return true;
     }
 
     const timeScale = chart.timeScale();
@@ -225,6 +235,7 @@ const BottomVolumeDeltaPanelComponent: React.FC<BottomVolumeDeltaPanelProps> = (
     }
 
     ctx.restore();
+    return true;
   }, [chart, footprintEngine, settings.showBottomPanel, isMinimized, panelHeight, width]);
 
   useEffect(() => {
@@ -237,8 +248,9 @@ const BottomVolumeDeltaPanelComponent: React.FC<BottomVolumeDeltaPanelProps> = (
       const now = performance.now();
       if (isDirtyRef.current && now - lastRenderTimeRef.current >= 30) {
         lastRenderTimeRef.current = now;
-        isDirtyRef.current = false;
-        render();
+        if (render()) {
+          isDirtyRef.current = false;
+        }
       }
       animId = requestAnimationFrame(tick);
     };

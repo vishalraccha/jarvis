@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import { apiRouter } from './routes/api.js';
 import { marketSyncService } from './services/marketSyncService.js';
 import { sqliteStore } from './db/sqliteStore.js';
+import { newsSyncOrchestrator } from './services/news/NewsSyncOrchestrator.js';
 
 const app = express();
 const PORT = parseInt(process.env.PORT || '3001', 10);
@@ -52,6 +53,7 @@ if (fs.existsSync(distPath)) {
 // Graceful shutdown handlers
 const shutdown = () => {
   console.log('[JARVIS Backend] Shutting down gracefully...');
+  newsSyncOrchestrator.close();
   marketSyncService.close();
   sqliteStore.close();
   process.exit(0);
@@ -61,7 +63,10 @@ process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
 
 // Initialize database and start listening
-marketSyncService.init().then(() => {
+marketSyncService.init().then(async () => {
+  await newsSyncOrchestrator.init().catch((err) => {
+    console.warn('[JARVIS Backend] News orchestrator warmup warning:', err?.message);
+  });
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`=======================================================`);
     console.log(`🚀 J.A.R.V.I.S Cloud Backend is running on port ${PORT}`);

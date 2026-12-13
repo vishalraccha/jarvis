@@ -58,7 +58,7 @@ describe('JARVIS Multi-AI Trading Intelligence Engine', () => {
       footprintEngine: null,
       absorptionEngine: null,
       heatmapEngine: null,
-      bubbleManager: null,
+      bigTradesEngine: null,
     });
   });
 

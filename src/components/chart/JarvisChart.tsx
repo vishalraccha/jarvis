@@ -19,9 +19,11 @@ import {
 } from 'lightweight-charts';
 import { VwapEngine } from '../../services/indicators/VwapEngine';
 import { HeatmapCanvas } from './HeatmapCanvas';
-import { TradeBubblesCanvas } from './TradeBubblesCanvas';
+import { BigTradesCanvas, BigTradesRenderHitItem } from './BigTradesCanvas';
+import { BigTradesPopup } from './BigTradesPopup';
 import { DepthProfileCanvas } from './DepthProfileCanvas';
 import { DeltaProfileCanvas } from './DeltaProfileCanvas';
+import { CvdPanel } from './CvdPanel';
 import { GexProfileCanvas } from './GexProfileCanvas';
 import { FootprintCanvas } from './FootprintCanvas';
 import { BottomVolumeDeltaPanel } from './BottomVolumeDeltaPanel';
@@ -30,7 +32,10 @@ import { CrosshairOverlay } from './CrosshairOverlay';
 import { CandleCountdownMarker } from './CandleCountdownMarker';
 import { HeatmapEngine } from '../../services/heatmap/HeatmapEngine';
 import { OrderBookManager } from '../../services/orderbook/OrderBookManager';
-import { TradeBubbleManager } from '../../services/bubbles/TradeBubbleManager';
+import { BigTradesEngine } from '../../services/bigTrades/BigTradesEngine';
+import { CvdEngine } from '../../services/cvd/CvdEngine';
+import { BigTradeEvent, VolumeDotBucket } from '../../types/bigTrades';
+import { InstrumentIdentityService } from '../../services/market/InstrumentIdentity';
 import { LiquidityShiftDetector } from '../../services/heatmap/LiquidityShiftDetector';
 import { ColorMapEngine } from '../../services/heatmap/ColorMap';
 import { FootprintEngine } from '../../services/footprint/FootprintEngine';
@@ -40,11 +45,12 @@ import { AbsorptionOverlay } from './AbsorptionOverlay';
 import { AbsorptionEvent } from '../../types/absorption';
 import { Candle } from '../../types/market';
 import { TerminalPreferences } from '../../types/settings';
-import { LiquidityZone, TradeBubble } from '../../types/heatmap';
+import { LiquidityZone } from '../../types/heatmap';
 import { FootprintDebugInfo } from '../../types/footprint';
 import { PositionDrawingOverlay } from './PositionDrawingOverlay';
 import { PositionType } from '../../types/position';
 import { GexChartOverlay } from './GexChartOverlay';
+import { NewsChartOverlay } from './NewsChartOverlay';
 import { GexMetrics } from '../../types/gex';
 
 export interface JarvisChartHandles {
@@ -77,7 +83,7 @@ interface JarvisChartProps {
   preferences: TerminalPreferences;
   orderBook: OrderBookManager;
   heatmapEngine: HeatmapEngine;
-  bubbleManager: TradeBubbleManager;
+  bigTradesEngine: BigTradesEngine;
   shiftDetector: LiquidityShiftDetector;
   colorMapEngine: ColorMapEngine;
   footprintEngine: FootprintEngine;
@@ -92,6 +98,9 @@ interface JarvisChartProps {
   onOpenGexSettings?: () => void;
   deltaProfileEngine?: DeltaProfileEngine;
   onOpenDeltaProfileSettings?: () => void;
+  cvdEngine?: CvdEngine;
+  onOpenCvdSettings?: () => void;
+  onOpenNewsTerminal?: (eventId?: string) => void;
 }
 
 const JarvisChartComponent = forwardRef<JarvisChartHandles, JarvisChartProps>(
@@ -101,7 +110,7 @@ const JarvisChartComponent = forwardRef<JarvisChartHandles, JarvisChartProps>(
       preferences,
       orderBook,
       heatmapEngine,
-      bubbleManager,
+      bigTradesEngine,
       shiftDetector,
       colorMapEngine,
       footprintEngine,
@@ -116,6 +125,9 @@ const JarvisChartComponent = forwardRef<JarvisChartHandles, JarvisChartProps>(
       onOpenGexSettings,
       deltaProfileEngine,
       onOpenDeltaProfileSettings,
+      cvdEngine,
+      onOpenCvdSettings,
+      onOpenNewsTerminal,
     },
     ref
   ) => {
@@ -134,11 +146,18 @@ const JarvisChartComponent = forwardRef<JarvisChartHandles, JarvisChartProps>(
 
     const [dimensions, setDimensions] = useState<{ width: number; height: number }>({ width: 0, height: 0 });
     const [hoveredCandle, setHoveredCandle] = useState<Candle | null>(null);
-    const [hoveredBubble, setHoveredBubble] = useState<{ bubble: TradeBubble | null; x: number; y: number }>({
-      bubble: null,
-      x: 0,
-      y: 0,
-    });
+    const [hoveredBigTrade, setHoveredBigTrade] = useState<{
+      event: BigTradeEvent | null;
+      dot: VolumeDotBucket | null;
+      x: number;
+      y: number;
+    }>({ event: null, dot: null, x: 0, y: 0 });
+    const [pinnedBigTrade, setPinnedBigTrade] = useState<{
+      event: BigTradeEvent | null;
+      dot: VolumeDotBucket | null;
+      x: number;
+      y: number;
+    } | null>(null);
     const [hoveredZone, setHoveredZone] = useState<{ zone: LiquidityZone | null; x: number; y: number }>({
       zone: null,
       x: 0,
@@ -178,14 +197,14 @@ const JarvisChartComponent = forwardRef<JarvisChartHandles, JarvisChartProps>(
         prevSymbolRef.current = preferences.symbol;
         prevTimeframeRef.current = preferences.timeframe;
         currentCandleRef.current = null;
+        setPinnedBigTrade(null);
+        setHoveredBigTrade({ event: null, dot: null, x: 0, y: 0 });
       }
     }, [preferences.symbol, preferences.timeframe]);
 
     const allCandlesRef = useRef<Candle[]>([]);
     const lastAppliedCandlesKeyRef = useRef<string>('');
-    const visibleBubblesCoordsRef = useRef<
-      Array<{ bubble: TradeBubble; cx: number; cy: number; radius: number }>
-    >([]);
+    const visibleBigTradeCoordsRef = useRef<BigTradesRenderHitItem[]>([]);
 
     const vwapSeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
     const upper1SeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
@@ -744,6 +763,52 @@ const JarvisChartComponent = forwardRef<JarvisChartHandles, JarvisChartProps>(
       refreshVwap(allCandlesRef.current);
     }, [refreshVwap]);
 
+    // Real-time VWAP throttled refresh for live candles/ticks
+    const lastVwapRefreshRef = useRef<number>(0);
+    const vwapTimerRef = useRef<number | null>(null);
+    const scheduleVwapRefresh = useCallback((immediate: boolean = false) => {
+      if (allCandlesRef.current.length === 0) return;
+      const now = performance.now();
+      if (immediate || now - lastVwapRefreshRef.current >= 180) {
+        if (vwapTimerRef.current !== null) {
+          window.clearTimeout(vwapTimerRef.current);
+          vwapTimerRef.current = null;
+        }
+        lastVwapRefreshRef.current = now;
+        refreshVwap(allCandlesRef.current);
+      } else if (vwapTimerRef.current === null) {
+        vwapTimerRef.current = window.setTimeout(() => {
+          vwapTimerRef.current = null;
+          lastVwapRefreshRef.current = performance.now();
+          refreshVwap(allCandlesRef.current);
+        }, 180);
+      }
+    }, [refreshVwap]);
+
+    useEffect(() => {
+      return () => {
+        if (vwapTimerRef.current !== null) {
+          window.clearTimeout(vwapTimerRef.current);
+        }
+      };
+    }, []);
+
+    // Zero-allocation chart overlay synchronization bus (fires on every candle update / Y-axis scale shift)
+    const chartRenderListenersRef = useRef<Set<() => void>>(new Set());
+    const subscribeChartRender = useCallback((cb: () => void) => {
+      chartRenderListenersRef.current.add(cb);
+      return () => {
+        chartRenderListenersRef.current.delete(cb);
+      };
+    }, []);
+    const notifyChartRender = useCallback(() => {
+      for (const cb of chartRenderListenersRef.current) {
+        try {
+          cb();
+        } catch {}
+      }
+    }, []);
+
     // Core robust candle application logic
     const applyCandles = useCallback(
       (candlesToApply: Candle[], targetSeries?: ISeriesApi<'Candlestick'> | null, targetChart?: IChartApi | null) => {
@@ -923,6 +988,7 @@ const JarvisChartComponent = forwardRef<JarvisChartHandles, JarvisChartProps>(
         }
 
         refreshVwap(dedupedCandles);
+        notifyChartRender();
       },
       [
         chart,
@@ -935,6 +1001,7 @@ const JarvisChartComponent = forwardRef<JarvisChartHandles, JarvisChartProps>(
         isFootprintActive,
         syncPriceLineColor,
         refreshVwap,
+        notifyChartRender,
         dimensions.width,
       ]
     );
@@ -1114,11 +1181,13 @@ const JarvisChartComponent = forwardRef<JarvisChartHandles, JarvisChartProps>(
         }
 
         refreshVwap(mergedCandles);
+        notifyChartRender();
       },
       incrementalUpdateCandles: (candlesToUpdate: Candle[]) => {
         const activeSeries = seriesRef.current || series;
         if (!activeSeries || !candlesToUpdate || candlesToUpdate.length === 0) return;
         const tfSec = TIMEFRAME_SECONDS[preferences.timeframe] || 60;
+        let hadNewBar = false;
 
         for (const c of candlesToUpdate) {
           if (!Number.isFinite(c.close) || c.close <= 0) continue;
@@ -1146,6 +1215,7 @@ const JarvisChartComponent = forwardRef<JarvisChartHandles, JarvisChartProps>(
           }
 
           if (!cur || barTime > (cur.time as number)) {
+            hadNewBar = true;
             const barOpen = (Number.isFinite(open) && open > 0) ? open : (cur && cur.close > 0 ? cur.close : close);
             const kHigh = Math.max(high, barOpen, close);
             const kLow = Math.min(low, barOpen, close);
@@ -1157,6 +1227,7 @@ const JarvisChartComponent = forwardRef<JarvisChartHandles, JarvisChartProps>(
                 lastCandle.high = Math.max(lastCandle.high, kHigh);
                 lastCandle.low = Math.min(lastCandle.low, kLow);
                 lastCandle.close = close;
+                if (c.volume) lastCandle.volume = c.volume;
               } else if (lastCandle.time < barTime) {
                 allCandlesRef.current.push({ time: barTime, open: barOpen, high: kHigh, low: kLow, close, volume: c.volume || 0 });
               }
@@ -1182,6 +1253,7 @@ const JarvisChartComponent = forwardRef<JarvisChartHandles, JarvisChartProps>(
                 lastCandle.high = kHigh;
                 lastCandle.low = kLow;
                 lastCandle.close = close;
+                if (c.volume) lastCandle.volume = c.volume;
               }
             }
             const isUp = close >= barOpen;
@@ -1193,6 +1265,8 @@ const JarvisChartComponent = forwardRef<JarvisChartHandles, JarvisChartProps>(
             }
           }
         }
+        scheduleVwapRefresh(hadNewBar);
+        notifyChartRender();
       },
       updateLiveCandle: (candle: Candle) => {
         const activeSeries = seriesRef.current || series;
@@ -1269,11 +1343,16 @@ const JarvisChartComponent = forwardRef<JarvisChartHandles, JarvisChartProps>(
           } catch (e) {
             console.warn('[JarvisChart] updateLiveCandle newBar error:', e);
           }
+          scheduleVwapRefresh(true);
+          notifyChartRender();
         } else {
           // Authoritative candle from exchange: update bar with authentic OHLC
-          const barOpen = (Number.isFinite(open) && open > 0) ? open : (cur && cur.open > 0 ? cur.open : close);
-          const barHigh = Math.max(high, barOpen, close);
-          const barLow = Math.min(low, barOpen, close);
+          // Preserve the authentic candle open! Do not allow mid-candle ticks or 1m klines to overwrite the larger bar open!
+          const barOpen = (cur && cur.open > 0)
+            ? cur.open
+            : (Number.isFinite(open) && open > 0 ? open : close);
+          const barHigh = Math.max(cur ? cur.high : 0, high, barOpen, close);
+          const barLow = Math.min(cur && cur.low > 0 ? cur.low : low, low, barOpen, close);
           const bar: CandlestickData = {
             time: cur.time,
             open: barOpen,
@@ -1289,6 +1368,9 @@ const JarvisChartComponent = forwardRef<JarvisChartHandles, JarvisChartProps>(
               lastCandle.high = barHigh;
               lastCandle.low = barLow;
               lastCandle.close = close;
+              if (candle.volume && candle.volume > (lastCandle.volume || 0)) {
+                lastCandle.volume = candle.volume;
+              }
             }
           }
           const isUp = close >= barOpen;
@@ -1298,6 +1380,8 @@ const JarvisChartComponent = forwardRef<JarvisChartHandles, JarvisChartProps>(
           } catch (e) {
             console.warn('[JarvisChart] updateLiveCandle update error:', e);
           }
+          scheduleVwapRefresh(false);
+          notifyChartRender();
         }
       },
       updateTickPrice: (price: number, timestamp?: number) => {
@@ -1382,6 +1466,8 @@ const JarvisChartComponent = forwardRef<JarvisChartHandles, JarvisChartProps>(
             orderBook.setLastTradedPrice(price, side);
             orderBook.consumeLiquidity(price, 1.0, side);
           }
+          scheduleVwapRefresh(true);
+          notifyChartRender();
         } else {
           // Tick within active candle: High can only expand, Low can only decrease
           const prevClose = cur.close > 0 ? cur.close : price;
@@ -1425,6 +1511,8 @@ const JarvisChartComponent = forwardRef<JarvisChartHandles, JarvisChartProps>(
                 } catch (e) {
                   console.warn('[JarvisChart] updateTickPrice activeBar error:', e);
                 }
+                scheduleVwapRefresh(false);
+                notifyChartRender();
               }
             });
           }
@@ -1435,12 +1523,24 @@ const JarvisChartComponent = forwardRef<JarvisChartHandles, JarvisChartProps>(
     const mouseRafRef = useRef<number | null>(null);
     const lastMousePosRef = useRef<{ clientX: number; clientY: number } | null>(null);
 
-    const handleHoverBubble = useCallback((bubble: TradeBubble | null, x: number, y: number) => {
-      setHoveredBubble((prev) => {
-        if (prev.bubble === bubble && Math.abs(prev.x - x) < 8 && Math.abs(prev.y - y) < 8) return prev;
-        return { bubble, x, y };
-      });
-    }, []);
+    const handleHoverBigTrade = useCallback(
+      (hit: BigTradesRenderHitItem | null, x: number, y: number) => {
+        setHoveredBigTrade((prev) => {
+          const nextEvent = hit && hit.kind === 'event' ? hit.event : null;
+          const nextDot = hit && hit.kind === 'volume_dot' ? hit.dot : null;
+          if (
+            prev.event === nextEvent &&
+            prev.dot === nextDot &&
+            Math.abs(prev.x - x) < 8 &&
+            Math.abs(prev.y - y) < 8
+          ) {
+            return prev;
+          }
+          return { event: nextEvent, dot: nextDot, x, y };
+        });
+      },
+      []
+    );
 
     const handleHoverZone = useCallback((zone: LiquidityZone | null, x: number, y: number) => {
       setHoveredZone((prev) => {
@@ -1456,8 +1556,8 @@ const JarvisChartComponent = forwardRef<JarvisChartHandles, JarvisChartProps>(
       });
     }, []);
 
-    const handleUpdateBubbleCoords = useCallback((coords: Array<{ bubble: TradeBubble; cx: number; cy: number; radius: number }>) => {
-      visibleBubblesCoordsRef.current = coords;
+    const handleUpdateBigTradeCoords = useCallback((coords: BigTradesRenderHitItem[]) => {
+      visibleBigTradeCoordsRef.current = coords;
     }, []);
 
     const handleUpdateAbsorptionCoords = useCallback((coords: Array<{ event: AbsorptionEvent; cx: number; cy: number; radius: number }>) => {
@@ -1486,7 +1586,7 @@ const JarvisChartComponent = forwardRef<JarvisChartHandles, JarvisChartProps>(
         const absHit = absorptionEngine.hitTest(mouseX, mouseY, visibleAbsorptionCoordsRef.current);
         if (absHit) {
           setHoveredAbsorption({ event: absHit, x: coords.clientX, y: coords.clientY });
-          handleHoverBubble(null, 0, 0);
+          handleHoverBigTrade(null, 0, 0);
           handleHoverZone(null, 0, 0);
           handleHoverFootprintDebug(null, 0, 0);
           return;
@@ -1494,15 +1594,17 @@ const JarvisChartComponent = forwardRef<JarvisChartHandles, JarvisChartProps>(
       }
       setHoveredAbsorption((prev) => (prev.event ? { event: null, x: 0, y: 0 } : prev));
 
-      const hit = bubbleManager.hitTest(mouseX, mouseY, visibleBubblesCoordsRef.current);
-      if (hit) {
-        handleHoverBubble(hit, coords.clientX, coords.clientY);
-        handleHoverZone(null, 0, 0);
-        handleHoverFootprintDebug(null, 0, 0);
-        return;
+      if (preferences.showBigTrades || preferences.bigTrades?.volumeDotsEnabled) {
+        const hit = bigTradesEngine.hitTest(mouseX, mouseY, visibleBigTradeCoordsRef.current);
+        if (hit) {
+          handleHoverBigTrade(hit, coords.clientX, coords.clientY);
+          handleHoverZone(null, 0, 0);
+          handleHoverFootprintDebug(null, 0, 0);
+          return;
+        }
       }
 
-      handleHoverBubble(null, 0, 0);
+      handleHoverBigTrade(null, 0, 0);
 
       // Section 13: Hover Hit-Test for Liquidity Zones
       let zoneHit = false;
@@ -1573,7 +1675,29 @@ const JarvisChartComponent = forwardRef<JarvisChartHandles, JarvisChartProps>(
           handleHoverFootprintDebug(null, 0, 0);
         }
       }
-    }, [bubbleManager, series, chart, heatmapEngine, isFootprintActive, preferences.footprint.showDebugInspection, footprintEngine, handleHoverBubble, handleHoverZone, handleHoverFootprintDebug, preferences.showAbsorption, absorptionEngine]);
+    }, [bigTradesEngine, preferences.showBigTrades, preferences.bigTrades?.volumeDotsEnabled, series, chart, heatmapEngine, isFootprintActive, preferences.footprint.showDebugInspection, footprintEngine, handleHoverBigTrade, handleHoverZone, handleHoverFootprintDebug, preferences.showAbsorption, absorptionEngine]);
+
+    const handleContainerClick = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
+      if (!containerRef.current) return;
+      if (!(preferences.showBigTrades || preferences.bigTrades?.volumeDotsEnabled)) {
+        if (pinnedBigTrade) setPinnedBigTrade(null);
+        return;
+      }
+      const rect = containerRef.current.getBoundingClientRect();
+      const mouseX = e.clientX - rect.left;
+      const mouseY = e.clientY - rect.top;
+      const hit = bigTradesEngine.hitTest(mouseX, mouseY, visibleBigTradeCoordsRef.current);
+      if (hit) {
+        setPinnedBigTrade({
+          event: hit.kind === 'event' ? hit.event : null,
+          dot: hit.kind === 'volume_dot' ? hit.dot : null,
+          x: e.clientX,
+          y: e.clientY,
+        });
+      } else if (pinnedBigTrade) {
+        setPinnedBigTrade(null);
+      }
+    }, [bigTradesEngine, pinnedBigTrade, preferences.showBigTrades, preferences.bigTrades?.volumeDotsEnabled]);
 
     const handleContainerMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
       // If mouse button is pressed (dragging/panning the chart), bypass hover hit-testing completely
@@ -1584,7 +1708,7 @@ const JarvisChartComponent = forwardRef<JarvisChartHandles, JarvisChartProps>(
           mouseRafRef.current = null;
         }
         handleHoverZone(null, 0, 0);
-        handleHoverBubble(null, 0, 0);
+        handleHoverBigTrade(null, 0, 0);
         handleHoverFootprintDebug(null, 0, 0);
         return;
       }
@@ -1618,8 +1742,9 @@ const JarvisChartComponent = forwardRef<JarvisChartHandles, JarvisChartProps>(
           touchAction: 'none',
         }}
         onMouseMove={handleContainerMouseMove}
+        onClick={handleContainerClick}
         onMouseLeave={() => {
-          handleHoverBubble(null, 0, 0);
+          handleHoverBigTrade(null, 0, 0);
           setHoveredZone({ zone: null, x: 0, y: 0 });
           setHoveredFootprintDebug({ debug: null, x: 0, y: 0 });
         }}
@@ -1652,6 +1777,7 @@ const JarvisChartComponent = forwardRef<JarvisChartHandles, JarvisChartProps>(
             gexProfileWidth={dimensions.width > 0 && dimensions.width < 640 ? Math.min(preferences.gex?.profileWidthPx || 260, 180) : (preferences.gex?.profileWidthPx || 260)}
             showCandles={preferences.showCandles}
             isFootprintActive={isFootprintActive}
+            subscribeChartRender={subscribeChartRender}
             width={dimensions.width}
             height={dimensions.height}
           />
@@ -1680,22 +1806,25 @@ const JarvisChartComponent = forwardRef<JarvisChartHandles, JarvisChartProps>(
             footprintEngine={footprintEngine}
             orderBook={orderBook}
             settings={preferences.footprint}
+            subscribeChartRender={subscribeChartRender}
             width={dimensions.width}
             height={dimensions.height}
           />
         )}
 
-        {/* Layer 3: Bookmap 3D Trade Bubbles (zIndex: 6 - Always on top of candlesticks & footprint) */}
-        {chart && series && dimensions.width > 0 && preferences.showBubbles && (
-          <TradeBubblesCanvas
+        {/* Layer 3: Institutional Big Trades & Volume Dots (zIndex: 6 - Above candlesticks & footprint) */}
+        {chart && series && dimensions.width > 0 && (preferences.showBigTrades || preferences.bigTrades?.volumeDotsEnabled) && (
+          <BigTradesCanvas
             chart={chart}
             series={series}
-            bubbleManager={bubbleManager}
-            bubbleSettings={preferences.bubbles}
+            engine={bigTradesEngine}
+            timeframe={preferences.timeframe}
+            enabled={preferences.showBigTrades || Boolean(preferences.bigTrades?.volumeDotsEnabled)}
             showCandles={preferences.showCandles}
+            subscribeChartRender={subscribeChartRender}
             width={dimensions.width}
             height={dimensions.height}
-            onUpdateBubbleCoords={handleUpdateBubbleCoords}
+            onUpdateRenderCoords={handleUpdateBigTradeCoords}
           />
         )}
 
@@ -1709,6 +1838,7 @@ const JarvisChartComponent = forwardRef<JarvisChartHandles, JarvisChartProps>(
             width={dimensions.width}
             height={dimensions.height}
             timeframe={preferences.timeframe}
+            subscribeChartRender={subscribeChartRender}
             onUpdateCoords={handleUpdateAbsorptionCoords}
           />
         )}
@@ -1731,6 +1861,7 @@ const JarvisChartComponent = forwardRef<JarvisChartHandles, JarvisChartProps>(
             series={series}
             footprintEngine={footprintEngine}
             settings={preferences.footprint}
+            subscribeChartRender={subscribeChartRender}
             width={dimensions.width}
             height={dimensions.height}
             side="left"
@@ -1748,6 +1879,7 @@ const JarvisChartComponent = forwardRef<JarvisChartHandles, JarvisChartProps>(
             timeframe={preferences.timeframe}
             activeDrawingTool={activeDrawingTool || null}
             onClearDrawingTool={onClearDrawingTool || (() => {})}
+            subscribeChartRender={subscribeChartRender}
           />
         )}
 
@@ -1758,8 +1890,8 @@ const JarvisChartComponent = forwardRef<JarvisChartHandles, JarvisChartProps>(
             series={series}
             orderBook={orderBook}
             heatmapEngine={heatmapEngine}
-            bubbleManager={bubbleManager}
             settings={preferences.depthProfile}
+            subscribeChartRender={subscribeChartRender}
             width={dimensions.width}
             height={dimensions.height}
             candles={candles || []}
@@ -1774,6 +1906,7 @@ const JarvisChartComponent = forwardRef<JarvisChartHandles, JarvisChartProps>(
             deltaProfileEngine={deltaProfileEngine}
             orderBook={orderBook}
             settings={preferences.deltaProfile}
+            subscribeChartRender={subscribeChartRender}
             width={dimensions.width}
             height={dimensions.height}
             candles={candles || []}
@@ -1802,6 +1935,7 @@ const JarvisChartComponent = forwardRef<JarvisChartHandles, JarvisChartProps>(
             series={series}
             metrics={gexMetrics || null}
             settings={preferences.gex}
+            subscribeChartRender={subscribeChartRender}
             width={dimensions.width}
             height={dimensions.height}
             candles={candles || []}
@@ -1828,21 +1962,48 @@ const JarvisChartComponent = forwardRef<JarvisChartHandles, JarvisChartProps>(
             footprintEngine={footprintEngine}
             settings={preferences.footprint}
             onUpdateSettings={handleUpdateFootprintSettings}
+            subscribeChartRender={subscribeChartRender}
             width={dimensions.width}
           />
         )}
 
-        {/* Trade Bubble, Liquidity Zone, Footprint Debug & Absorption Precision Tooltip */}
+        {/* Layer 5.5: Standalone Cumulative Volume Delta (CVD) Panel (zIndex: 14) */}
+        {chart && dimensions.width > 0 && cvdEngine && (preferences.showCvd || preferences.cvd?.enabled) && (
+          <CvdPanel
+            chart={chart}
+            cvdEngine={cvdEngine}
+            settings={preferences.cvd}
+            onUpdateSettings={(cvdPatch) => {
+              onUpdatePreferences?.({
+                cvd: { ...preferences.cvd, ...cvdPatch },
+                ...(cvdPatch.enabled !== undefined ? { showCvd: cvdPatch.enabled } : {}),
+              });
+            }}
+            onOpenSettings={onOpenCvdSettings}
+            onClose={() => {
+              onUpdatePreferences?.({
+                showCvd: false,
+                cvd: { ...preferences.cvd, enabled: false },
+              });
+            }}
+            subscribeChartRender={subscribeChartRender}
+            width={dimensions.width}
+            bottomOffsetPx={
+              isFootprintActive && preferences.footprint.showBottomPanel
+                ? (preferences.footprint.bottomPanelMinimized ? 28 : (preferences.footprint.bottomPanelHeight || 120))
+                : 0
+            }
+          />
+        )}
+
+        {/* Liquidity Zone, Footprint Debug & Absorption Precision Tooltip */}
         <CrosshairOverlay
-          hoveredBubble={hoveredBubble.bubble}
           hoveredZone={hoveredZone.zone}
           hoveredFootprintDebug={hoveredFootprintDebug.debug}
           hoveredAbsorption={hoveredAbsorption.event}
           cursorX={
             hoveredAbsorption.event
               ? hoveredAbsorption.x
-              : hoveredBubble.bubble
-              ? hoveredBubble.x
               : hoveredZone.zone
               ? hoveredZone.x
               : hoveredFootprintDebug.x
@@ -1850,14 +2011,32 @@ const JarvisChartComponent = forwardRef<JarvisChartHandles, JarvisChartProps>(
           cursorY={
             hoveredAbsorption.event
               ? hoveredAbsorption.y
-              : hoveredBubble.bubble
-              ? hoveredBubble.y
               : hoveredZone.zone
               ? hoveredZone.y
               : hoveredFootprintDebug.y
           }
           symbol={preferences.symbol}
         />
+
+        {/* Phase 7: Institutional Big Trades & Volume Dots Detail Popup */}
+        {(() => {
+          const activePopup = pinnedBigTrade || (hoveredBigTrade.event || hoveredBigTrade.dot ? hoveredBigTrade : null);
+          if (!activePopup) return null;
+          const cap = bigTradesEngine.getCapabilityInfo();
+          const priceDecimals = InstrumentIdentityService.getIdentity(preferences.symbol)?.contractSpecs?.priceDecimals ?? 2;
+          return (
+            <BigTradesPopup
+              event={activePopup.event}
+              volumeDot={activePopup.dot}
+              unitLabel={cap.unitLabel}
+              priceDecimals={priceDecimals}
+              cursorX={activePopup.x}
+              cursorY={activePopup.y}
+              pinned={Boolean(pinnedBigTrade)}
+              onClose={() => setPinnedBigTrade(null)}
+            />
+          );
+        })()}
 
         {/* Real-time Countdown Timer on the Price Marker for Active Candle Finish */}
         {chart && series && dimensions.width > 0 && (
@@ -1868,6 +2047,18 @@ const JarvisChartComponent = forwardRef<JarvisChartHandles, JarvisChartProps>(
             currentCandleRef={currentCandleRef}
             width={dimensions.width}
             height={dimensions.height}
+          />
+        )}
+
+        {/* Phase 9 #22: Live Economic News Timeline Markers Overlay (Non-destructive to OHLC) */}
+        {chart && dimensions.width > 0 && (
+          <NewsChartOverlay
+            chart={chart}
+            symbol={preferences.symbol}
+            subscribeChartRender={subscribeChartRender}
+            width={dimensions.width}
+            height={dimensions.height}
+            onOpenNewsTerminal={onOpenNewsTerminal}
           />
         )}
 

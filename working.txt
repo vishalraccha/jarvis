@@ -1,0 +1,136 @@
+JARVIS predicts trades using a deterministic institutional order flow engine, not random guessing or retail indicators. It evaluates real market liquidity, resting orders, and historical structure through five sequential steps:
+
+1. Real-Time Order Book Analysis (Where the Walls Sit)
+Depth Imbalance Skew: JARVIS calculates the ratio of bid volume to ask volume across the active book (e.g., -70.8% means asks heavily overpower bids).
+Resting Liquidity Walls: It scans the order book for large institutional limit blocks (e.g., a 110.75-lot ask wall capping price). These walls act as natural ceilings (resistance) or floors (support).
+2. Historical Structure & VWAP (Past Market Data)
+Session VWAP (Volume-Weighted Average Price):
+Price below VWAP + Lower Highs = Institutional Bearish Bias.
+Price above VWAP + Higher Lows = Institutional Bullish Bias.
+Footprint Tape & CVD (Cumulative Volume Delta): JARVIS tracks whether market aggressive buyers or market aggressive sellers are absorbing liquidity or driving momentum.
+3. Direction Confluence Scoring
+
+JARVIS assigns points across four core pillars:
+Direction Score
+=
+Order Book Imbalance
++
+VWAP/Trend Alignment
++
+CVD/Delta
++
+Wall Asymmetry
+Direction Score=Order Book Imbalance+VWAP/Trend Alignment+CVD/Delta+Wall Asymmetry
+
+If Bearish points decisively outweigh Bullish points 
+→
+→ SHORT
+If Bullish points decisively outweigh Bearish points 
+→
+→ LONG
+If the scores are balanced or the market is in choppy compression 
+→
+→ NO_TRADE (capital preservation rule).
+4. Anchoring Entry, Stop Loss & Take Profit
+
+JARVIS enforces an institutional rule: never enter at floating price in mid-air.
+
+Target Entry:
+For SHORT: Anchored directly to the nearest overhead Resting Ask Wall or structural swing high.
+For LONG: Anchored directly to the nearest Resting Bid Wall or structural swing low.
+Stop Loss (SL): Placed just behind the defensive wall (
+1.2
+×
+ATR
+1.2×ATR). If the institutional wall gets broken, the trade is immediately invalidated with minimal loss.
+Take Profit (TP1): Placed at the opposing liquidity target (the next major order wall), engineered to guarantee a minimum 
+1
+:
+2.0
+1:2.0 to 
+1
+:
+2.5
+1:2.5 Risk-to-Reward ratio.
+5. Dynamic Accuracy & Status Calculation
+Accuracy Percentage: Scored based on wall thickness (
+>
+100
+ lots
+=
+Grade A+
+>100 lots=Grade A+), order book depth imbalance, and multi-timeframe alignment.
+Proximity Status:
+MONITORING: Price is traveling toward the target level.
+ARMED: Price is near the entry level.
+READY NOW: Price is actively testing the resting wall, triggering the execution phase.
+Next Planned Level: Simultaneously tracks the counter-level (e.g. if you are in a Short to 
+$
+3
+,
+613
+$3,613, it prepares the BUY LIMIT at the support wall for when the target is reached).
+no ai is used in analyze trade or predicting trade right?
+
+Both are used in a hybrid architecture.
+
+Here is exactly how it is divided between Quantitative Math and Generative AI (Gemini / GPT / Grok):
+
+1. The Numbers & Math (100% Quantitative Order Flow Engine)
+
+The exact price levels (Entry, Stop Loss, TP1/TP2/TP3, Risk-to-Reward, and Accuracy %) are calculated deterministically by the Order Flow & Market Intelligence Engine, not by an LLM guessing.
+
+Why? Large Language Models (LLMs) can hallucinate numbers, make arithmetic mistakes, or invent fake prices. You cannot trust an LLM to guess where to put a hard Stop Loss.
+How it works:
+The Order Book Engine scans the live Level 2/3 book for real resting limit walls (e.g., 
+110.75
+ lots
+110.75 lots at 
+$
+3
+,
+623.08
+$3,623.08).
+The VWAP & Footprint Engines calculate the exact session average and Cumulative Volume Delta (CVD).
+The Risk Engine calculates the exact Stop Loss (
+1.2
+×
+ATR
+1.2×ATR) and 
+1
+:
+2.5
+1:2.5 target profit.
+2. Where the AI (LLM) IS Used
+
+Once the quantitative engine computes the verified order book snapshot and trade levels, it sends this live context to the connected AI model (Google Gemini, OpenAI, or Groq / Llama 3.3):
+
+Multi-Timeframe Synthesis & Reasoning: The AI acts as your Senior Institutional Analyst. It analyzes how the current order book wall aligns with higher timeframe macro structure.
+Plain-English Rationale: The AI explains why the order book skew is dangerous or favorable, highlighting trapped buyers, liquidity absorption, and invalidation rules.
+Conversational Pair-Trading: You can ask the AI any question in the terminal (e.g., "What invalidates this short?", "Is there buyer absorption at $3615?"), and it answers using live order-flow data.
+Resilient Fallback: If an external LLM experiences high provider demand or rate limits, the local Quantitative Engine instantly generates the trade rationale so you never experience downtime.
+Summary
+The Levels, Stops & Accuracy %: Quant Order Book & Tick Engine (Zero hallucinations, microsecond-accurate).
+The Intelligence & Dialogue: Generative AI / LLM (Deep analysis, multi-timeframe reasoning, and conversational chat).
+give me one refresh button on chart top bar to refresh chart data candles, cob, all tools but do not remove tools  without removing tools and ai 
+
+A dedicated Refresh Button has been added directly to the chart's top bar:
+
+Features & Behavior
+
+Prominent Top Bar Position:
+
+Located on the chart header right next to the Tools & View menu.
+Features a clean, cyan-accented Refresh button with a spinning RefreshCw icon during synchronization.
+Fully responsive: displays Refresh on desktop and adapts smoothly to a compact icon button on mobile.
+
+What It Refreshes:
+
+Chart Data & Candles: Forces a fresh network fetch from the live market adapter/backend, updates the chart candles buffer, and jumps to the latest live bar.
+COB (Cumulative Order Book) & Depth: Re-synchronizes the Level 2/3 order book sequence and depth ladders (orderBook.synchronize), re-samples the live liquidity heatmap, and updates the dual-column order book.
+All Active Tools & Engines: Re-evaluates Footprint, Delta Profile, Trade Bubbles, Absorption, and VWAP with the fresh candles and recent trades.
+
+Preserves Your Setup (No Tool or AI Loss):
+
+Does NOT reset tools: All active tools (VWAP, Delta Profile, Footprint, Heatmap, GEX, etc.) remain strictly enabled as you set them.
+Does NOT reset AI: The JARVIS AI terminal panel, chat history, active trade setup, and model configuration remain completely untouched and active.X

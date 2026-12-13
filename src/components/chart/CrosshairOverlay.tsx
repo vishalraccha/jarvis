@@ -1,17 +1,16 @@
 /**
- * Trade Bubble & Crosshair Tooltip Overlay
+ * Liquidity Zone, Footprint Debug & Absorption Crosshair Tooltip Overlay
  * JARVIS HEATMAP TERMINAL
  */
 
 import React from 'react';
-import { LiquidityZone, TradeBubble } from '../../types/heatmap';
+import { LiquidityZone } from '../../types/heatmap';
 import { FootprintDebugInfo } from '../../types/footprint';
 import { AbsorptionEvent } from '../../types/absorption';
 import { AbsorptionTooltip } from './AbsorptionTooltip';
-import { formatNotional, formatPrice, formatQuantity, formatTimePrecise } from '../../utils/formatters';
+import { formatPrice, formatQuantity } from '../../utils/formatters';
 
 interface CrosshairOverlayProps {
-  hoveredBubble: TradeBubble | null;
   hoveredZone?: LiquidityZone | null;
   hoveredFootprintDebug?: FootprintDebugInfo | null;
   hoveredAbsorption?: AbsorptionEvent | null;
@@ -21,7 +20,6 @@ interface CrosshairOverlayProps {
 }
 
 export const CrosshairOverlay: React.FC<CrosshairOverlayProps> = ({
-  hoveredBubble,
   hoveredZone,
   hoveredFootprintDebug,
   hoveredAbsorption,
@@ -39,7 +37,7 @@ export const CrosshairOverlay: React.FC<CrosshairOverlayProps> = ({
     );
   }
 
-  if (!hoveredBubble && !hoveredZone && !hoveredFootprintDebug) return null;
+  if (!hoveredZone && !hoveredFootprintDebug) return null;
 
   const symUpper = symbol.toUpperCase();
   const unitLabel = symUpper.includes('XAU') || symUpper === 'GC'
@@ -68,7 +66,7 @@ export const CrosshairOverlay: React.FC<CrosshairOverlayProps> = ({
     }).format(d) + ' IST';
   };
 
-  if (hoveredFootprintDebug && !hoveredBubble && !hoveredZone) {
+  if (hoveredFootprintDebug && !hoveredZone) {
     const dbg = hoveredFootprintDebug;
     const deltaSign = dbg.delta > 0 ? '+' : '';
     const deltaColor = dbg.delta > 0 ? '#10b981' : dbg.delta < 0 ? '#ef4444' : '#94a3b8';
@@ -215,7 +213,7 @@ export const CrosshairOverlay: React.FC<CrosshairOverlayProps> = ({
     );
   }
 
-  if (hoveredZone && !hoveredBubble) {
+  if (hoveredZone) {
     const isBid = hoveredZone.isBid;
     const centerPrice = hoveredZone.centerPrice;
     const notional = hoveredZone.currentObservedQty * centerPrice;
@@ -314,61 +312,5 @@ export const CrosshairOverlay: React.FC<CrosshairOverlayProps> = ({
     );
   }
 
-  if (!hoveredBubble) return null;
-
-  const buyPct = (hoveredBubble.buyRatio * 100).toFixed(1);
-  const sellPct = ((1 - hoveredBubble.buyRatio) * 100).toFixed(1);
-
-  return (
-    <div
-      className="jarvis-tooltip"
-      style={{
-        left: `${left}px`,
-        top: `${top}px`,
-        minWidth: '220px',
-        borderLeft: `3px solid ${hoveredBubble.dominantSide === 'buy' ? '#00e676' : '#ff2d55'}`,
-      }}
-    >
-      <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
-        <span style={{ color: '#94a3b8', fontSize: 10 }}>TRADE AGGREGATION</span>
-        <span style={{ color: '#00b4d8', fontWeight: 600 }}>{symUpper}</span>
-      </div>
-
-      <div style={{ fontSize: 13, fontWeight: 700, color: '#f1f5f9', marginBottom: 4 }}>
-        {formatPrice(hoveredBubble.price)} USD
-      </div>
-
-      <div style={{ display: 'flex', justifyContent: 'space-between', color: '#cbd5e1', fontSize: 11, marginBottom: 2 }}>
-        <span>Total Volume:</span>
-        <span style={{ fontWeight: 600 }}>{formatQuantity(hoveredBubble.totalQty, 3)} {unitLabel}</span>
-      </div>
-
-      <div style={{ display: 'flex', justifyContent: 'space-between', color: '#cbd5e1', fontSize: 11, marginBottom: 2 }}>
-        <span>Notional:</span>
-        <span style={{ color: '#38bdf8', fontWeight: 600 }}>{formatNotional(hoveredBubble.totalNotional)}</span>
-      </div>
-
-      {hoveredBubble.tradeCount > 1 && (
-        <div style={{ display: 'flex', justifyContent: 'space-between', color: '#cbd5e1', fontSize: 11, marginBottom: 4 }}>
-          <span>Trades Count:</span>
-          <span>{hoveredBubble.tradeCount} fills</span>
-        </div>
-      )}
-
-      {/* Buy vs Sell breakdown bar */}
-      <div style={{ marginTop: 6, paddingTop: 6, borderTop: '1px solid rgba(255,255,255,0.08)' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 10, marginBottom: 3 }}>
-          <span style={{ color: '#00e676' }}>Buy {buyPct}%</span>
-          <span style={{ color: '#ff2d55' }}>Sell {sellPct}%</span>
-        </div>
-        <div style={{ height: 4, width: '100%', background: '#ff2d55', borderRadius: 2, overflow: 'hidden' }}>
-          <div style={{ height: '100%', width: `${buyPct}%`, background: '#00e676' }} />
-        </div>
-      </div>
-
-      <div style={{ marginTop: 6, fontSize: 10, color: '#64748b', textAlign: 'right' }}>
-        {formatTimePrecise(hoveredBubble.timestamp)}
-      </div>
-    </div>
-  );
+  return null;
 };

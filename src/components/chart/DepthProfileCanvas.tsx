@@ -11,7 +11,6 @@ import React, { useEffect, useRef, useCallback } from 'react';
 import { IChartApi, ISeriesApi } from 'lightweight-charts';
 import { OrderBookManager } from '../../services/orderbook/OrderBookManager';
 import { HeatmapEngine } from '../../services/heatmap/HeatmapEngine';
-import { TradeBubbleManager } from '../../services/bubbles/TradeBubbleManager';
 import { DepthProfileSettings } from '../../types/heatmap';
 import { Candle } from '../../types/market';
 
@@ -36,8 +35,8 @@ interface DepthProfileCanvasProps {
   series: ISeriesApi<'Candlestick'> | null;
   orderBook: OrderBookManager;
   heatmapEngine?: HeatmapEngine;
-  bubbleManager?: TradeBubbleManager;
   settings: DepthProfileSettings;
+  subscribeChartRender?: (cb: () => void) => () => void;
   width: number;
   height: number;
   candles?: Candle[];
@@ -49,6 +48,7 @@ const DepthProfileCanvasComponent: React.FC<DepthProfileCanvasProps> = ({
   orderBook,
   heatmapEngine,
   settings,
+  subscribeChartRender,
   width,
   height,
   candles,
@@ -570,15 +570,17 @@ const DepthProfileCanvasComponent: React.FC<DepthProfileCanvasProps> = ({
     };
     chart.timeScale().subscribeVisibleTimeRangeChange(handleRange);
     chart.timeScale().subscribeVisibleLogicalRangeChange(handleRange);
+    const unsubChartRender = subscribeChartRender ? subscribeChartRender(handleRange) : null;
     return () => {
       chart.timeScale().unsubscribeVisibleTimeRangeChange(handleRange);
       chart.timeScale().unsubscribeVisibleLogicalRangeChange(handleRange);
+      if (unsubChartRender) unsubChartRender();
     };
-  }, [chart]);
+  }, [chart, subscribeChartRender]);
 
   useEffect(() => {
     isDirtyRef.current = true;
-  }, [settings, width, height]);
+  }, [chart, series, settings, width, height, candles]);
 
   if (!settings.enabled) return null;
 

@@ -4,13 +4,15 @@
  */
 
 import { CandleTimeframe, ExchangeId } from './market';
-import { BubbleSettings, DepthProfileSettings, HeatmapSettings } from './heatmap';
+import { DepthProfileSettings, HeatmapSettings } from './heatmap';
 import { ChartMode, FootprintSettings } from './footprint';
 import { AbsorptionSettings, DEFAULT_ABSORPTION_SETTINGS } from './absorption';
 import { GexSettings, DEFAULT_GEX_SETTINGS } from './gex';
 import { DeltaProfileSettings, DEFAULT_DELTA_PROFILE_SETTINGS } from './deltaProfile';
-export { DEFAULT_ABSORPTION_SETTINGS, DEFAULT_GEX_SETTINGS, DEFAULT_DELTA_PROFILE_SETTINGS };
-export type { AbsorptionSettings, GexSettings, DeltaProfileSettings };
+import { BigTradesSettings, DEFAULT_BIG_TRADES_SETTINGS } from './bigTrades';
+import { CvdSettings, DEFAULT_CVD_SETTINGS } from './cvd';
+export { DEFAULT_ABSORPTION_SETTINGS, DEFAULT_GEX_SETTINGS, DEFAULT_DELTA_PROFILE_SETTINGS, DEFAULT_BIG_TRADES_SETTINGS, DEFAULT_CVD_SETTINGS };
+export type { AbsorptionSettings, GexSettings, DeltaProfileSettings, BigTradesSettings, CvdSettings };
 
 export interface VwapSettings {
   enabled: boolean;
@@ -49,7 +51,7 @@ export interface TerminalPreferences {
   chartMode: ChartMode;
   showHeatmap: boolean;
   showCandles: boolean;
-  showBubbles: boolean;
+  showBigTrades: boolean;
   showDepthProfile: boolean;
   showFootprint: boolean;
   showBestBidAskLines: boolean;
@@ -60,9 +62,11 @@ export interface TerminalPreferences {
   showGex: boolean;
   showGexProfile: boolean;
   showDeltaProfile: boolean;
+  showCvd: boolean;
   autoScrollToLatest: boolean;
   heatmap: HeatmapSettings;
-  bubbles: BubbleSettings;
+  bigTrades: BigTradesSettings;
+  cvd: CvdSettings;
   depthProfile: DepthProfileSettings;
   footprint: FootprintSettings;
   vwap: VwapSettings;
@@ -104,20 +108,6 @@ export const DEFAULT_HEATMAP_SETTINGS: HeatmapSettings = {
   maxOutlinedZones: 15,
   showZoneOutlines: false,
   showContinuousHeatmap: true,
-};
-
-export const DEFAULT_BUBBLE_SETTINGS: BubbleSettings = {
-  enabled: true,
-  minTradeNotional: 1000,
-  minTradeQty: 0.01,
-  bubbleScale: 0.85,
-  minRadiusPx: 4,
-  maxRadiusPx: 26,
-  opacity: 0.90,
-  showBuyBubbles: true,
-  showSellBubbles: true,
-  aggregationIntervalMs: 300,
-  render3DStyle: true,
 };
 
 export const DEFAULT_DEPTH_PROFILE_SETTINGS: DepthProfileSettings = {
@@ -174,7 +164,7 @@ export const DEFAULT_TERMINAL_PREFERENCES: TerminalPreferences = {
   chartMode: 'candles',
   showHeatmap: false,
   showCandles: true,
-  showBubbles: false,
+  showBigTrades: false,
   showDepthProfile: false,
   showFootprint: false,
   showBestBidAskLines: false,
@@ -185,9 +175,11 @@ export const DEFAULT_TERMINAL_PREFERENCES: TerminalPreferences = {
   showGex: false,
   showGexProfile: false,
   showDeltaProfile: false,
+  showCvd: false,
   autoScrollToLatest: true,
   heatmap: DEFAULT_HEATMAP_SETTINGS,
-  bubbles: { ...DEFAULT_BUBBLE_SETTINGS, enabled: false },
+  bigTrades: { ...DEFAULT_BIG_TRADES_SETTINGS, enabled: false },
+  cvd: { ...DEFAULT_CVD_SETTINGS, enabled: false },
   depthProfile: { ...DEFAULT_DEPTH_PROFILE_SETTINGS, enabled: false },
   footprint: { ...DEFAULT_FOOTPRINT_SETTINGS, enabled: false, showSideProfile: false },
   vwap: { ...DEFAULT_VWAP_SETTINGS, enabled: false },
@@ -195,3 +187,53 @@ export const DEFAULT_TERMINAL_PREFERENCES: TerminalPreferences = {
   gex: { ...DEFAULT_GEX_SETTINGS, enabled: false, showChartOverlay: false, showProfileLadder: false },
   deltaProfile: { ...DEFAULT_DELTA_PROFILE_SETTINGS, enabled: false },
 };
+
+/**
+ * Safely migrates persisted preferences from legacy `showBubbles` / `bubbles` schema
+ * into the new `showBigTrades` / `bigTrades` schema and strips legacy bubble keys.
+ */
+export function migrateLegacyTerminalPreferences(stored: Record<string, any> | null | undefined): TerminalPreferences {
+  if (!stored || typeof stored !== 'object') {
+    return { ...DEFAULT_TERMINAL_PREFERENCES };
+  }
+
+  const legacyBubbles = stored.bubbles && typeof stored.bubbles === 'object' ? stored.bubbles : null;
+  const existingBigTrades = stored.bigTrades && typeof stored.bigTrades === 'object' ? stored.bigTrades : null;
+
+  const migratedBigTrades: BigTradesSettings = {
+    ...DEFAULT_BIG_TRADES_SETTINGS,
+    ...(legacyBubbles
+      ? {
+          bubbleScale: typeof legacyBubbles.bubbleScale === 'number' ? legacyBubbles.bubbleScale : DEFAULT_BIG_TRADES_SETTINGS.bubbleScale,
+          opacity: typeof legacyBubbles.opacity === 'number' ? legacyBubbles.opacity : DEFAULT_BIG_TRADES_SETTINGS.opacity,
+          minBubbleSizePx: typeof legacyBubbles.minRadiusPx === 'number' ? Math.max(4, legacyBubbles.minRadiusPx * 2) : DEFAULT_BIG_TRADES_SETTINGS.minBubbleSizePx,
+          maxBubbleSizePx: typeof legacyBubbles.maxRadiusPx === 'number' ? Math.min(60, legacyBubbles.maxRadiusPx * 1.4) : DEFAULT_BIG_TRADES_SETTINGS.maxBubbleSizePx,
+          showBuyTrades: legacyBubbles.showBuyBubbles !== undefined ? Boolean(legacyBubbles.showBuyBubbles) : DEFAULT_BIG_TRADES_SETTINGS.showBuyTrades,
+          showSellTrades: legacyBubbles.showSellBubbles !== undefined ? Boolean(legacyBubbles.showSellBubbles) : DEFAULT_BIG_TRADES_SETTINGS.showSellTrades,
+          cumulativeWindowMs: typeof legacyBubbles.aggregationIntervalMs === 'number' ? Math.max(100, legacyBubbles.aggregationIntervalMs) : DEFAULT_BIG_TRADES_SETTINGS.cumulativeWindowMs,
+        }
+      : {}),
+    ...(existingBigTrades || {}),
+    perInstrument: {
+      ...(existingBigTrades?.perInstrument || {}),
+    },
+    enabled: false,
+  };
+
+  const cleaned: Record<string, any> = { ...stored };
+  delete cleaned.bubbles;
+  delete cleaned.showBubbles;
+
+  return {
+    ...DEFAULT_TERMINAL_PREFERENCES,
+    ...cleaned,
+    showBigTrades: false,
+    showCvd: false,
+    bigTrades: migratedBigTrades,
+    cvd: {
+      ...DEFAULT_CVD_SETTINGS,
+      ...(stored.cvd && typeof stored.cvd === 'object' ? stored.cvd : {}),
+      enabled: false,
+    },
+  };
+}

@@ -1183,6 +1183,14 @@ export default defineConfig(({ command }) => ({
   },
   server: {
     proxy: {
+      '/api/news': {
+        target: 'http://127.0.0.1:3001',
+        changeOrigin: true,
+      },
+      '/api/cvd': {
+        target: 'http://127.0.0.1:3001',
+        changeOrigin: true,
+      },
       '/api/yahoo': {
         target: 'https://query1.finance.yahoo.com',
         changeOrigin: true,

@@ -527,6 +527,9 @@ export class BinanceAdapter implements IExchangeAdapter {
             exchange: 'binance',
             symbol: this.requestedSymbol || effSym,
             marketType: 'spot',
+            providerName: 'TradingView Quote Poll',
+            dataQuality: 'quote_tick_only',
+            aggressorMethod: 'unavailable',
           });
         }
         // NOTE: Strictly NEVER fabricate synthetic trades with Math.random().
@@ -738,8 +741,10 @@ export class BinanceAdapter implements IExchangeAdapter {
             const tradePrice = this.adjustPrice(rawP, effSym);
             const side: 'buy' | 'sell' = String(t.S).toLowerCase() === 'buy' ? 'buy' : 'sell';
 
+            const isGoldProxy = this.isGoldSpot(this.requestedSymbol || effSym);
             const trade: MarketTrade = {
               id: String(t.i || `${t.T}_${tradePrice}`),
+              executionId: t.i ? String(t.i) : undefined,
               timestamp: t.T || now,
               price: tradePrice,
               quantity: tradeQty,
@@ -749,6 +754,9 @@ export class BinanceAdapter implements IExchangeAdapter {
               exchange: 'binance',
               symbol: effSym,
               marketType: isFut ? 'linear_perpetual' : 'spot',
+              providerName: isGoldProxy ? 'Bybit Linear XAUUSDT (Basis Proxy)' : (isFut ? 'Bybit Linear' : 'Bybit Spot'),
+              dataQuality: isGoldProxy ? 'quote_tick_only' : 'verified_exchange_trade',
+              aggressorMethod: isGoldProxy ? 'unavailable' : 'exchange_flag',
             };
 
             this.events?.onTrade(trade);
@@ -903,8 +911,11 @@ export class BinanceAdapter implements IExchangeAdapter {
         const side = isBuyerMaker ? 'sell' : 'buy';
 
         const isFut = this.isFutures(this.currentSymbol);
+        const isGoldProxy = this.isGoldSpot(this.requestedSymbol || effSym);
         const trade: MarketTrade = {
           id: String(data.t || data.a || now),
+          executionId: data.t ? String(data.t) : (data.a ? String(data.a) : undefined),
+          sequenceId: data.a ?? data.t,
           timestamp: data.T || data.E || now,
           price: tradePrice,
           quantity: tradeQty,
@@ -914,6 +925,9 @@ export class BinanceAdapter implements IExchangeAdapter {
           exchange: 'binance',
           symbol: effSym,
           marketType: isFut ? 'linear_perpetual' : 'spot',
+          providerName: isFut ? 'Binance Futures' : 'Binance Spot',
+          dataQuality: isGoldProxy ? 'quote_tick_only' : 'verified_exchange_trade',
+          aggressorMethod: isGoldProxy ? 'unavailable' : 'exchange_flag',
         };
 
         this.events?.onTrade(trade);
@@ -1165,6 +1179,9 @@ export class BinanceAdapter implements IExchangeAdapter {
       exchange: 'binance',
       symbol: this.requestedSymbol || 'NAS100',
       marketType: 'spot',
+      providerName: 'TradingView Index Quote',
+      dataQuality: 'quote_tick_only',
+      aggressorMethod: 'unavailable',
     };
     this.events.onTrade(trade);
   }
@@ -1376,6 +1393,7 @@ export class BinanceAdapter implements IExchangeAdapter {
     const isFut = this.isFutures(sym);
 
     if (this.isNasdaq(sym)) {
+      // Phase 9 Data Honesty: NAS100 CFD has no verified centralized execution tape.
       return [];
     }
 
@@ -1390,12 +1408,14 @@ export class BinanceAdapter implements IExchangeAdapter {
         const json = await bbRes.json();
         const list = json?.result?.list;
         if (Array.isArray(list) && list.length > 0) {
+          const isGoldProxy = this.isGoldSpot(this.requestedSymbol || symbol);
           return list.map((item: any) => {
             const p = this.adjustPrice(parseFloat(item.price), symbol);
             const q = parseFloat(item.size);
             const isBuyerMaker = String(item.side).toLowerCase() === 'sell';
             return {
               id: String(item.execId || `${item.time}_${p}`),
+              executionId: item.execId ? String(item.execId) : undefined,
               timestamp: parseInt(item.time, 10),
               price: p,
               quantity: q,
@@ -1405,6 +1425,10 @@ export class BinanceAdapter implements IExchangeAdapter {
               exchange: 'binance' as ExchangeId,
               symbol: this.requestedSymbol || sym,
               marketType: isFut ? 'linear_perpetual' : 'spot',
+              providerName: isGoldProxy ? 'Bybit XAUUSDT Basis Proxy' : (isFut ? 'Bybit Linear' : 'Bybit Spot'),
+              dataQuality: isGoldProxy ? 'quote_tick_only' : 'verified_exchange_trade',
+              aggressorMethod: isGoldProxy ? 'unavailable' : 'exchange_flag',
+              isHistorical: true,
             };
           });
         }
@@ -1424,6 +1448,8 @@ export class BinanceAdapter implements IExchangeAdapter {
       const q = parseFloat(t.qty);
       return {
         id: String(t.id),
+        executionId: String(t.id),
+        sequenceId: t.id,
         timestamp: t.time,
         price: p,
         quantity: q,
@@ -1433,6 +1459,10 @@ export class BinanceAdapter implements IExchangeAdapter {
         exchange: 'binance',
         symbol: this.requestedSymbol || sym,
         marketType: isFut ? 'linear_perpetual' : 'spot',
+        providerName: isFut ? 'Binance Futures' : 'Binance Spot',
+        dataQuality: this.isGoldSpot(this.requestedSymbol || symbol) ? 'quote_tick_only' : 'verified_exchange_trade',
+        aggressorMethod: this.isGoldSpot(this.requestedSymbol || symbol) ? 'unavailable' : 'exchange_flag',
+        isHistorical: true,
       };
     });
   }
@@ -1467,6 +1497,8 @@ export class BinanceAdapter implements IExchangeAdapter {
       const isBuyerMaker = Boolean(item.m);
       return {
         id: String(item.a),
+        executionId: String(item.a),
+        sequenceId: item.a,
         timestamp: item.T,
         price: p,
         quantity: q,
@@ -1476,6 +1508,10 @@ export class BinanceAdapter implements IExchangeAdapter {
         exchange: 'binance',
         symbol: this.requestedSymbol || sym,
         marketType: isFut ? 'linear_perpetual' : 'spot',
+        providerName: isFut ? 'Binance Futures' : 'Binance Spot',
+        dataQuality: this.isGoldSpot(this.requestedSymbol || symbol) ? 'quote_tick_only' : 'verified_exchange_trade',
+        aggressorMethod: this.isGoldSpot(this.requestedSymbol || symbol) ? 'unavailable' : 'exchange_flag',
+        isHistorical: true,
       };
     });
   }
@@ -1519,6 +1555,9 @@ export class BinanceAdapter implements IExchangeAdapter {
             low: parseFloat(item.low ?? item[3]),
             close: parseFloat(item.close ?? item[4]),
             volume: parseFloat(item.volume ?? item[5] ?? 0),
+            buyVolume: item.buyVolume !== undefined
+              ? parseFloat(item.buyVolume)
+              : (item[9] !== undefined ? parseFloat(item[9]) : undefined),
           }));
         }
       }

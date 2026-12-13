@@ -1,5 +1,5 @@
 /**
- * Heatmap, Liquidity Shifts, and Trade Bubble Types
+ * Heatmap, Liquidity Shifts, and Depth Profile Types
  * JARVIS HEATMAP TERMINAL
  */
 
@@ -74,19 +74,6 @@ export interface LiquidityShiftEvent {
   currentQty: number;
   isAsk: boolean;
   attribution: 'observed' | 'inferred';
-}
-
-export interface TradeBubble {
-  id: string;
-  timestamp: number;       // Milliseconds
-  price: number;           // Volume-weighted average price of aggregated cluster
-  buyQty: number;          // Aggressor buyer volume
-  sellQty: number;         // Aggressor seller volume
-  totalQty: number;
-  totalNotional: number;
-  buyRatio: number;        // buyQty / totalQty (0 to 1)
-  tradeCount: number;
-  dominantSide: TradeSide;
 }
 
 export type ColorScaleType = 'bookmap' | 'grayscale' | 'fire' | 'custom';
@@ -203,20 +190,6 @@ export interface HeatmapSettings {
   maxOutlinedZones: number;      // Rendering budget for prominent outlined zones (e.g. 15)
   showZoneOutlines: boolean;     // Render clean institutional zone borders
   showContinuousHeatmap: boolean;// Render underlying continuous time x price surface
-}
-
-export interface BubbleSettings {
-  enabled: boolean;
-  minTradeNotional: number;  // e.g. 1000 USD
-  minTradeQty: number;       // e.g. 0.05 BTC
-  bubbleScale: number;       // 0.5 to 3.0
-  minRadiusPx: number;       // 4px
-  maxRadiusPx: number;       // 40px
-  opacity: number;           // 0.2 to 1.0
-  showBuyBubbles: boolean;
-  showSellBubbles: boolean;
-  aggregationIntervalMs: number; // 250ms aggregation
-  render3DStyle: boolean;    // Realistic 3D Bookmap sphere styling
 }
 
 export interface DepthProfileSettings {

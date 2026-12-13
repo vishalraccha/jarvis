@@ -19,6 +19,7 @@ interface SideVolumeProfileCanvasProps {
   series: ISeriesApi<'Candlestick'> | null;
   footprintEngine: FootprintEngine;
   settings: FootprintSettings;
+  subscribeChartRender?: (cb: () => void) => () => void;
   width: number;
   height: number;
   side?: 'left' | 'right';
@@ -35,6 +36,7 @@ const SideVolumeProfileCanvasComponent: React.FC<SideVolumeProfileCanvasProps> =
   series,
   footprintEngine,
   settings,
+  subscribeChartRender,
   width,
   height,
   side = 'left',
@@ -46,10 +48,18 @@ const SideVolumeProfileCanvasComponent: React.FC<SideVolumeProfileCanvasProps> =
 
   const profileWidth = Math.max(90, Math.min(180, settings.sideProfileWidth || 120));
 
-  // Mark dirty on viewport change
+  // Mark dirty on viewport, chart, or settings change
   useEffect(() => {
     isDirtyRef.current = true;
-  }, [settings, width, height]);
+  }, [chart, series, footprintEngine, settings, width, height]);
+
+  // Subscribe to parent chart candle/price-scale redraw events
+  useEffect(() => {
+    if (!subscribeChartRender) return;
+    return subscribeChartRender(() => {
+      isDirtyRef.current = true;
+    });
+  }, [subscribeChartRender]);
 
   // Subscribe to FootprintEngine live updates for event-driven redraws
   useEffect(() => {
@@ -71,12 +81,12 @@ const SideVolumeProfileCanvasComponent: React.FC<SideVolumeProfileCanvasProps> =
     };
   }, [chart]);
 
-  const render = useCallback(() => {
+  const render = useCallback((): boolean => {
     const canvas = canvasRef.current;
-    if (!canvas || !chart || !series || width <= 0 || height <= 0 || !settings.showSideProfile) return;
+    if (!canvas || !chart || !series || width <= 0 || height <= 0 || !settings.showSideProfile) return false;
 
     const ctx = canvas.getContext('2d');
-    if (!ctx) return;
+    if (!ctx) return false;
 
     const dpr = Math.min(window.devicePixelRatio || 1, 2.0);
     if (canvas.width !== profileWidth * dpr || canvas.height !== height * dpr) {
@@ -91,7 +101,7 @@ const SideVolumeProfileCanvasComponent: React.FC<SideVolumeProfileCanvasProps> =
     const range = chart.timeScale().getVisibleRange();
     if (!range || (range.to as number) <= (range.from as number)) {
       ctx.restore();
-      return;
+      return false;
     }
 
     const tFromSec = range.from as number;
@@ -100,7 +110,7 @@ const SideVolumeProfileCanvasComponent: React.FC<SideVolumeProfileCanvasProps> =
     const vp = footprintEngine.getVolumeProfile(tFromSec, tToSec);
     if (!vp || vp.levels.length === 0 || vp.totalVolume <= 0) {
       ctx.restore();
-      return;
+      return true;
     }
 
     // Semi-transparent dark background for profile area
@@ -277,6 +287,7 @@ const SideVolumeProfileCanvasComponent: React.FC<SideVolumeProfileCanvasProps> =
     ctx.fillText(`${formatVolumeShort(vp.totalVolume)}`, 3 + (pillW + 2) * 2 + pillW / 2, pillY + pillH / 2);
 
     ctx.restore();
+    return true;
   }, [chart, series, footprintEngine, settings.showSideProfile, profileWidth, height, width]);
 
   // Event-driven loop
@@ -289,8 +300,9 @@ const SideVolumeProfileCanvasComponent: React.FC<SideVolumeProfileCanvasProps> =
       const now = performance.now();
       if (isDirtyRef.current && now - lastRenderTimeRef.current >= 30) {
         lastRenderTimeRef.current = now;
-        isDirtyRef.current = false;
-        render();
+        if (render()) {
+          isDirtyRef.current = false;
+        }
       }
       animFrameRef.current = requestAnimationFrame(tick);
     };

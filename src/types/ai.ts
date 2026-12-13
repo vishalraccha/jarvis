@@ -5,7 +5,9 @@
  */
 
 import type { AIDeltaProfileAnalytics } from './deltaProfile.js';
-export type { AIDeltaProfileAnalytics };
+import type { AIBigTradesAnalytics } from './bigTrades.js';
+import type { AICvdAnalytics } from './cvd.js';
+export type { AIDeltaProfileAnalytics, AIBigTradesAnalytics, AICvdAnalytics };
 
 export type AIProvider = 'openai' | 'gemini' | 'grok';
 
@@ -197,6 +199,21 @@ export interface ExternalNewsItem {
   category: 'central_bank' | 'economic_data' | 'geopolitical' | 'market_update';
 }
 
+export interface AINewsContextSummary {
+  instrument: string;
+  riskLevel: 'LOW' | 'ELEVATED' | 'HIGH_IMMINENT';
+  shouldWarnBeforeEntry: boolean;
+  shouldBlockPaperSignals: boolean;
+  riskReason: string;
+  nextHighImpactTitle?: string;
+  nextHighImpactCurrency?: string;
+  minutesToNextHighImpact: number | null;
+  recentReleaseTitle?: string;
+  recentReleaseActual?: number | null;
+  recentReleaseForecast?: number | null;
+  statisticalPredictionSummary?: string;
+}
+
 /**
  * Compact, authoritative read-only market snapshot sent to the AI
  * Everything is derived directly from the real order book, footprint, and candles.
@@ -214,6 +231,9 @@ export interface AIEvidenceSnapshot {
   footprint: FootprintAnalytics;
   absorption: AbsorptionSummary;
   deltaProfile?: AIDeltaProfileAnalytics;
+  bigTrades?: AIBigTradesAnalytics;
+  cvd?: AICvdAnalytics;
+  newsRisk?: AINewsContextSummary;
   recentNews?: ExternalNewsItem[];
 }
 
@@ -259,7 +279,7 @@ export interface TradeSetup {
 
   // Single Authoritative Market Movement Forecast
   marketMovementPrediction?: {
-    predictedDirection: 'BULLISH' | 'BEARISH';
+    predictedDirection: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
     expectedMoveText: string;
     targetDestination: number;
     probability: number;

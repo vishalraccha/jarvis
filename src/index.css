@@ -585,6 +585,12 @@ body {
     font-size: 10px !important;
     padding: 0 4px !important;
   }
+  .toolbar-refresh-text {
+    display: none !important;
+  }
+  .toolbar-refresh-btn {
+    padding: 0 6px !important;
+  }
   .terminal-dropdown-btn {
     font-size: 9.5px !important;
     padding: 0 4px !important;

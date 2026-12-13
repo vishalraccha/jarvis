@@ -5,6 +5,7 @@
 
 import { Candle, CandleTimeframe, MarketTrade } from '../../types/market';
 import { OrderBookManager } from '../orderbook/OrderBookManager';
+import { InstrumentRegistry } from '../market/InstrumentRegistry';
 import {
   FootprintCandle,
   FootprintLevel,
@@ -247,11 +248,17 @@ export class FootprintEngine {
     totalVol: number,
     buyVol: number,
     sellVol: number,
-    tradeCount: number = 12
+    tradeCount: number = 12,
+    rangeOverride?: { low: number; high: number; open: number; close: number }
   ): void {
     const bucketSize = this.getBucketSize();
-    const minBucket = this.alignToPriceBucket(candle.low);
-    const maxBucket = this.alignToPriceBucket(candle.high);
+    const targetLow = rangeOverride ? rangeOverride.low : candle.low;
+    const targetHigh = rangeOverride ? rangeOverride.high : candle.high;
+    const targetOpen = rangeOverride ? rangeOverride.open : candle.open;
+    const targetClose = rangeOverride ? rangeOverride.close : candle.close;
+
+    const minBucket = this.alignToPriceBucket(targetLow);
+    const maxBucket = this.alignToPriceBucket(targetHigh);
     const decimals = Math.max(0, Math.ceil(-Math.log10(this.tickSize)) + 2);
 
     const priceBuckets: number[] = [];
@@ -265,8 +272,8 @@ export class FootprintEngine {
       priceBuckets.push(minBucket);
     }
 
-    const bodyMid = (candle.open + candle.close) / 2;
-    const priceRange = Math.max(bucketSize * 2, candle.high - candle.low);
+    const bodyMid = (targetOpen + targetClose) / 2;
+    const priceRange = Math.max(bucketSize * 2, targetHigh - targetLow);
 
     // Query active Order Book / DOM depth profiles across the price ladder
     let maxDom = 0;
@@ -297,7 +304,7 @@ export class FootprintEngine {
 
       // Microstructure positioning: higher prices in candle have more buyers lifting asks;
       // lower prices have more sellers hitting bids
-      const posRatio = (item.p - candle.low) / Math.max(1e-5, candle.high - candle.low);
+      const posRatio = (item.p - targetLow) / Math.max(1e-5, targetHigh - targetLow);
       const domRatio = item.t > 0 ? item.a / item.t : 0.5;
       const buyerBias = item.t > 0 ? 0.65 * posRatio + 0.35 * domRatio : posRatio;
       const buyFraction = Math.max(0.15, Math.min(0.85, 0.20 + 0.60 * buyerBias));
@@ -416,6 +423,8 @@ export class FootprintEngine {
       if ((isNew || fc.levels.size === 0) && c.volume > 0) {
         this.generateMicrostructureLevels(fc, fc.totalVolume, fc.buyVolume, fc.sellVolume, c.tradeCount || 12);
         this.ensureAllLevelsExist(fc);
+      } else if (!isNew && (c.high > fc.high || c.low < fc.low || c.close !== fc.close || c.volume > fc.totalVolume)) {
+        this.updateLiveCandle(c, orderBook);
       }
     }
     this.updateSortedCandleTimes();
@@ -440,6 +449,13 @@ export class FootprintEngine {
       : (candle.close >= candle.open ? totalVol * 0.54 : totalVol * 0.46);
     const sellVol = Math.max(0, totalVol - buyVol);
 
+    let prevClose = candle.close;
+    let deltaVol = 0;
+    let deltaBuy = 0;
+    let deltaSell = 0;
+    let activeLow = candle.low;
+    let activeHigh = candle.high;
+
     if (!fc) {
       fc = {
         symbol: this.symbol,
@@ -463,25 +479,79 @@ export class FootprintEngine {
       };
       this.candles.set(candleStart, fc);
       this.updateSortedCandleTimes();
+      deltaVol = totalVol;
+      deltaBuy = buyVol;
+      deltaSell = sellVol;
     } else {
+      prevClose = fc.close;
+      const prevTotal = fc.totalVolume;
+      const prevBuy = fc.buyVolume;
+
+      if (fc.open <= 0 && candle.open > 0) {
+        fc.open = candle.open;
+      }
       fc.high = Math.max(fc.high, candle.high);
       fc.low = Math.min(fc.low, candle.low);
       fc.close = candle.close;
-      if (totalVol > fc.totalVolume) {
-        fc.totalVolume = totalVol;
-        fc.buyVolume = buyVol;
-        fc.sellVolume = sellVol;
-        fc.delta = buyVol - sellVol;
-        fc.deltaPercent = totalVol > 0 ? parseFloat((((buyVol - sellVol) / totalVol) * 100).toFixed(2)) : null;
+
+      if (totalVol > prevTotal) {
+        deltaVol = totalVol - prevTotal;
+        if (candle.buyVolume !== undefined && buyVol > prevBuy) {
+          deltaBuy = Math.min(deltaVol, buyVol - prevBuy);
+          deltaSell = Math.max(0, deltaVol - deltaBuy);
+        } else {
+          const tickUp = candle.close > prevClose;
+          const tickDown = candle.close < prevClose;
+          const buyRatio = tickUp ? 0.65 : tickDown ? 0.35 : (candle.close >= fc.open ? 0.54 : 0.46);
+          deltaBuy = deltaVol * buyRatio;
+          deltaSell = deltaVol - deltaBuy;
+        }
+        fc.totalVolume = prevTotal + deltaVol;
+        fc.buyVolume = prevBuy + deltaBuy;
+        fc.sellVolume = fc.sellVolume + deltaSell;
+        fc.delta = fc.buyVolume - fc.sellVolume;
+        fc.deltaPercent = fc.totalVolume > 0
+          ? parseFloat(((fc.delta / fc.totalVolume) * 100).toFixed(2))
+          : null;
+
+        activeLow = Math.min(prevClose, candle.close);
+        activeHigh = Math.max(prevClose, candle.close);
+        if (activeHigh <= activeLow) {
+          activeLow = fc.low;
+          activeHigh = fc.high;
+        }
       }
     }
 
-    // Populate every level if empty, and guarantee all levels exist across current range
-    if (fc.levels.size === 0 && totalVol > 0) {
+    // Distribute full or incremental volume into levels so live candles stay populated in real time
+    if (fc.levels.size === 0 && fc.totalVolume > 0) {
       this.generateMicrostructureLevels(fc, fc.totalVolume, fc.buyVolume, fc.sellVolume, candle.tradeCount || 10);
-      this.ensureAllLevelsExist(fc);
-    } else {
-      this.ensureAllLevelsExist(fc);
+    } else if (deltaVol > 0) {
+      this.generateMicrostructureLevels(fc, deltaVol, deltaBuy, deltaSell, 4, {
+        low: activeLow,
+        high: activeHigh,
+        open: prevClose,
+        close: candle.close,
+      });
+    }
+
+    // Guarantee all levels exist across the current high-low span and refresh DOM depth
+    this.ensureAllLevelsExist(fc);
+    if (this.orderBook) {
+      for (const lvl of fc.levels.values()) {
+        const domB = this.orderBook.getBidQuantityAtPrice(lvl.price);
+        const domA = this.orderBook.getAskQuantityAtPrice(lvl.price);
+        lvl.domBidLiquidity = domB;
+        lvl.domAskLiquidity = domA;
+        lvl.domTotalLiquidity = domB + domA;
+        lvl.domImbalance = lvl.domTotalLiquidity > 0 ? (domA - domB) / lvl.domTotalLiquidity : 0;
+      }
+    }
+
+    // Recalculate POC and imbalances for the forming candle
+    if (fc.levels.size > 0) {
+      this.updateCandlePoc(fc);
+      this.calculateCandleImbalances(fc);
     }
 
     this.notifyListeners();
@@ -493,13 +563,15 @@ export class FootprintEngine {
   public addTrade(trade: MarketTrade): boolean {
     // 1. Validation
     if (!trade || trade.price <= 0 || trade.quantity <= 0) return false;
-    if (trade.symbol) {
-      const cleanTradeSym = trade.symbol.replace(/[-_/]/g, '').toUpperCase();
-      const cleanEngineSym = this.symbol.replace(/[-_/]/g, '').toUpperCase();
-      if (cleanTradeSym !== cleanEngineSym) return false;
+    if (trade.symbol && !InstrumentRegistry.symbolsMatch(trade.symbol, this.symbol)) {
+      return false;
     }
     if (trade.exchange) {
-      if (trade.exchange.toLowerCase() !== this.exchange.toLowerCase()) return false;
+      const tradeEx = trade.exchange.toLowerCase();
+      const engineEx = this.exchange.toLowerCase();
+      if (tradeEx !== engineEx && !InstrumentRegistry.symbolsMatch(trade.symbol, this.symbol)) {
+        return false;
+      }
     }
 
     // 2. Duplicate trade deduplication

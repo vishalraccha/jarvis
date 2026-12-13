@@ -172,7 +172,7 @@ describe('XAUUSD Data Integrity & Parity Audit Suite', () => {
       expect(inst.supportsTrades).toBe(true);
       expect(inst.supportsHeatmap).toBe(true);
       expect(inst.supportsFootprint).toBe(true);
-      expect(inst.supportsBubbles).toBe(true);
+      expect(inst.supportsBigTrades).toBe(false);
     });
 
     it('designates XAUUSD_VANTAGE as Vantage Benchmark with full order flow features', () => {
@@ -184,7 +184,7 @@ describe('XAUUSD Data Integrity & Parity Audit Suite', () => {
       expect(inst.supportsTrades).toBe(true);
       expect(inst.supportsHeatmap).toBe(true);
       expect(inst.supportsFootprint).toBe(true);
-      expect(inst.supportsBubbles).toBe(true);
+      expect(inst.supportsBigTrades).toBe(false);
     });
 
     it('reports DISCONNECTED with clear credentials error when Vantage MT5 is unconfigured', () => {

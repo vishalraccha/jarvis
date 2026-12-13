@@ -9,7 +9,9 @@ import { hotCache } from '../cache/redisClient.js';
 import { sqliteStore } from '../db/sqliteStore.js';
 import { aiRouter } from './ai.js';
 import { positionsRouter } from './positions.js';
+import { newsRouter } from './news.js';
 import { heatmapCacheService } from '../services/cache/HeatmapCacheService.js';
+import { cvdStateStore } from '../services/cvd/CvdStateStore.js';
 import { tvBridge } from '../services/tradingViewBridge.js';
 
 export const apiRouter = Router();
@@ -19,6 +21,9 @@ apiRouter.use('/ai', aiRouter);
 
 // Mount Chart Positions Persistent Storage Endpoints
 apiRouter.use('/chart/positions', positionsRouter);
+
+// Mount News & Economic Calendar Intelligence Endpoints
+apiRouter.use('/news', newsRouter);
 
 /**
  * Real-Time SSE Quotes & Candlestick Stream Endpoint (1:1 TradingView Parity)
@@ -412,6 +417,37 @@ apiRouter.post('/user/preferences', async (req: Request, res: Response) => {
     res.json({ status: 'ok' });
   } catch (err: any) {
     res.status(500).json({ error: 'Failed to save preferences', message: err.message });
+  }
+});
+
+/**
+ * Monotonic CVD State Recovery & Checkpointing (Redis hot cache backed)
+ * GET /api/cvd/state?exchange=binance&instrument=BTCUSDT&resetMode=session
+ * POST /api/cvd/state
+ */
+apiRouter.get('/cvd/state', async (req: Request, res: Response) => {
+  try {
+    const exchange = String(req.query.exchange || 'binance');
+    const instrument = String(req.query.instrument || 'BTCUSDT');
+    const resetMode = String(req.query.resetMode || 'session');
+    const state = await cvdStateStore.getState(exchange, instrument, resetMode);
+    res.json({ status: 'ok', state });
+  } catch (err: any) {
+    res.status(500).json({ error: 'Failed to load CVD state', message: err.message });
+  }
+});
+
+apiRouter.post('/cvd/state', async (req: Request, res: Response) => {
+  try {
+    const snapshot = req.body?.snapshot || req.body;
+    if (!snapshot || !snapshot.instrument) {
+      res.status(400).json({ error: 'Missing CVD snapshot payload' });
+      return;
+    }
+    const result = await cvdStateStore.saveStateMonotonic(snapshot);
+    res.json({ status: 'ok', accepted: result.accepted, state: result.stored });
+  } catch (err: any) {
+    res.status(500).json({ error: 'Failed to save CVD state', message: err.message });
   }
 });
 

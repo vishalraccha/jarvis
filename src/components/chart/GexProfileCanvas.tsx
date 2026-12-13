@@ -21,6 +21,7 @@ interface GexProfileCanvasProps {
   series: ISeriesApi<'Candlestick'> | null;
   metrics: GexMetrics | null;
   settings: GexSettings;
+  subscribeChartRender?: (cb: () => void) => () => void;
   width: number;
   height: number;
   candles?: Candle[];
@@ -50,6 +51,7 @@ const GexProfileCanvasComponent: React.FC<GexProfileCanvasProps> = ({
   series,
   metrics,
   settings,
+  subscribeChartRender,
   width,
   height,
   candles,
@@ -319,15 +321,17 @@ const GexProfileCanvasComponent: React.FC<GexProfileCanvasProps> = ({
     };
     timeScale.subscribeVisibleLogicalRangeChange(handleRangeChange);
     timeScale.subscribeVisibleTimeRangeChange(handleRangeChange);
+    const unsubChartRender = subscribeChartRender ? subscribeChartRender(handleRangeChange) : null;
 
     return () => {
       timeScale.unsubscribeVisibleLogicalRangeChange(handleRangeChange);
       timeScale.unsubscribeVisibleTimeRangeChange(handleRangeChange);
+      if (unsubChartRender) unsubChartRender();
       if (animFrameRef.current) {
         window.cancelAnimationFrame(animFrameRef.current);
       }
     };
-  }, [chart, requestRedraw]);
+  }, [chart, requestRedraw, subscribeChartRender]);
 
   // Handle Mouse Hover Inspection
   const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {

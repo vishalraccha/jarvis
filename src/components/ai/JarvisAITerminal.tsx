@@ -64,6 +64,9 @@ interface JarvisAITerminalProps {
   onToggleExpand: () => void;
   onOpenConfig: (initialProvider?: AIProvider) => void;
   livePrice?: number;
+  onRefreshMarket?: () => Promise<void>;
+  isRefreshingMarket?: boolean;
+  getLatestMarketContext?: () => { candles: CandleLike[]; livePrice?: number };
 }
 
 export const ChatMessageItem = React.memo(({ msg, onOpenConfig }: { msg: any; onOpenConfig?: (p?: AIProvider) => void }) => {
@@ -151,9 +154,13 @@ const JarvisAITerminalComponent: React.FC<JarvisAITerminalProps> = ({
   isExpanded,
   onToggleExpand,
   onOpenConfig,
+  onRefreshMarket,
+  isRefreshingMarket = false,
+  getLatestMarketContext,
 }) => {
   const [messages, setMessages] = useState(aiOrchestrator.getMessages());
   const [isAnalyzing, setIsAnalyzing] = useState(aiOrchestrator.getIsAnalyzing());
+  const [isRefreshingAI, setIsRefreshingAI] = useState(false);
   const [activeSetup, setActiveSetup] = useState<TradeSetup | null>(aiOrchestrator.getCurrentSetup());
   const [snapshot, setSnapshot] = useState<AIEvidenceSnapshot | null>(aiOrchestrator.getCurrentSnapshot());
   const [settings, setSettings] = useState(aiOrchestrator.getSettings());
@@ -220,14 +227,31 @@ const JarvisAITerminalComponent: React.FC<JarvisAITerminalProps> = ({
     return calculateDynamicLiveStatus(activeSetup, effectiveLivePrice);
   }, [activeSetup, effectiveLivePrice, symbol]);
 
+  // Helper to resolve freshest live candles & price (even between React prop updates)
+  const resolveFreshMarketInput = () => {
+    const latestCtx = getLatestMarketContext ? getLatestMarketContext() : null;
+    const rawCandles = latestCtx && latestCtx.candles.length > 0 ? latestCtx.candles : safeCandles;
+    const validCandles =
+      rawCandles.length > 0 && isPricePlausibleForSymbol(symbol, rawCandles[rawCandles.length - 1]?.close)
+        ? rawCandles
+        : [];
+    const candidatePrice =
+      latestCtx?.livePrice && latestCtx.livePrice > 0 && isPricePlausibleForSymbol(symbol, latestCtx.livePrice)
+        ? latestCtx.livePrice
+        : effectiveLivePrice > 0
+        ? effectiveLivePrice
+        : undefined;
+    return { validCandles, currentPrice: candidatePrice };
+  };
+
   // Phase 5.2: Dedicated Analyze Trade Action
   const handleAnalyzeTrade = () => {
-    const currentPrice = effectiveLivePrice > 0 ? effectiveLivePrice : undefined;
+    const { validCandles, currentPrice } = resolveFreshMarketInput();
     setAnalysisCooldown(true);
     aiOrchestrator.requestMarketAnalysis(
       symbol,
       timeframe,
-      safeCandles,
+      validCandles,
       undefined,
       true, // force fresh immediate analysis
       currentPrice,
@@ -240,16 +264,51 @@ const JarvisAITerminalComponent: React.FC<JarvisAITerminalProps> = ({
     }, 2500);
   };
 
+  // Refresh AI Chat + Live Market Data & Generate Fresh Trade Setup
+  const handleRefreshAIChat = async () => {
+    if (isRefreshingAI || isRefreshingMarket) return;
+    setIsRefreshingAI(true);
+    setAnalysisCooldown(false);
+    try {
+      if (onRefreshMarket) {
+        await onRefreshMarket();
+      }
+      // Reset old setup & conversation so trader starts with a clean, fresh setup
+      setActiveSetup(null);
+      setSnapshot(null);
+      setMessages([]);
+      aiOrchestrator.resetForSymbol(symbol);
+      aiOrchestrator.clearMessages();
+
+      const { validCandles, currentPrice } = resolveFreshMarketInput();
+      await aiOrchestrator.requestMarketAnalysis(
+        symbol,
+        timeframe,
+        validCandles,
+        undefined,
+        true,
+        currentPrice,
+        true
+      );
+    } catch {
+      // Errors handled internally by orchestrator/adapter
+    } finally {
+      setTimeout(() => {
+        setIsRefreshingAI(false);
+      }, 450);
+    }
+  };
+
   // Conversational Chat Send (does NOT overwrite trade recommendation)
   const handleSendMessage = (customPrompt?: string) => {
     const query = customPrompt || inputQuery;
     if (!query.trim() || isAnalyzing) return;
     setInputQuery('');
-    const currentPrice = effectiveLivePrice > 0 ? effectiveLivePrice : undefined;
+    const { validCandles, currentPrice } = resolveFreshMarketInput();
     aiOrchestrator.requestMarketAnalysis(
       symbol,
       timeframe,
-      safeCandles,
+      validCandles,
       query,
       false,
       currentPrice,
@@ -419,7 +478,37 @@ Historical Accuracy: ${activeSetup.accuracyMetrics?.historicalWinRate !== null ?
             </div>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+            {/* Refresh AI Chat & Order-Flow Data Button */}
+            <button
+              type="button"
+              onClick={handleRefreshAIChat}
+              disabled={isRefreshingAI || isRefreshingMarket}
+              title="Refresh market data, clear old chat & get fresh trade setup"
+              aria-label="Refresh AI Chat and Trade Setup"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 4,
+                padding: '3px 7px',
+                borderRadius: 4,
+                background: isRefreshingAI || isRefreshingMarket ? 'rgba(56, 189, 248, 0.16)' : '#17181d',
+                border: isRefreshingAI || isRefreshingMarket ? '1px solid rgba(56, 189, 248, 0.45)' : '1px solid #282a32',
+                color: isRefreshingAI || isRefreshingMarket ? '#38bdf8' : '#cbd5e1',
+                fontSize: 9.5,
+                fontWeight: 700,
+                cursor: isRefreshingAI || isRefreshingMarket ? 'default' : 'pointer',
+                transition: 'all 0.15s ease',
+              }}
+            >
+              <RefreshCw
+                size={11}
+                className={isRefreshingAI || isRefreshingMarket ? 'animate-spin' : ''}
+                color={isRefreshingAI || isRefreshingMarket ? '#38bdf8' : '#38bdf8'}
+              />
+              <span>{isRefreshingAI || isRefreshingMarket ? 'Syncing' : 'Refresh'}</span>
+            </button>
+
             {/* Provider Selector Switch */}
             <select
               value={currentProvider}
@@ -1190,5 +1279,8 @@ export const JarvisAITerminal = React.memo(
   (prev, next) =>
     prev.symbol === next.symbol &&
     prev.timeframe === next.timeframe &&
-    prev.isExpanded === next.isExpanded
+    prev.isExpanded === next.isExpanded &&
+    prev.isRefreshingMarket === next.isRefreshingMarket &&
+    prev.livePrice === next.livePrice &&
+    prev.candles === next.candles
 );

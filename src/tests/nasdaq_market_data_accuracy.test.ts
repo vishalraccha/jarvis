@@ -19,7 +19,7 @@ describe('Nasdaq 100 (NAS100) Market Data Integrity & Authenticity Suite', () =>
       expect(inst.supportsTrades).toBe(true);
       expect(inst.supportsHeatmap).toBe(true);
       expect(inst.supportsFootprint).toBe(true);
-      expect(inst.supportsBubbles).toBe(true);
+      expect(inst.supportsBigTrades).toBe(false);
       expect(inst.supportedIntervals).toContain('1m');
       expect(inst.supportedIntervals).toContain('5m');
       expect(inst.supportedIntervals).toContain('1h');

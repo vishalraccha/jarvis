@@ -373,7 +373,7 @@ export class TradingViewBridge {
       const tfSec = resSecMap[timeframe];
       if (tfSec) {
         const aggregated = this.aggregateBars(this.nasCandles, tfSec);
-        if (aggregated && aggregated.length > 0) {
+        if (aggregated && aggregated.length >= Math.min(limit, 80)) {
           return limit > 0 ? aggregated.slice(-limit) : aggregated;
         }
       }
@@ -387,7 +387,7 @@ export class TradingViewBridge {
       const tfSec = resSecMap[timeframe];
       if (tfSec) {
         const aggregated = this.aggregateBars(this.xauCandles, tfSec);
-        if (aggregated && aggregated.length > 0) {
+        if (aggregated && aggregated.length >= Math.min(limit, 80)) {
           return limit > 0 ? aggregated.slice(-limit) : aggregated;
         }
       }

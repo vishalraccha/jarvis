@@ -29,6 +29,7 @@ interface PositionDrawingOverlayProps {
   timeframe?: string;
   activeDrawingTool: PositionType | null;
   onClearDrawingTool: () => void;
+  subscribeChartRender?: (cb: () => void) => () => void;
 }
 
 type DragTarget =
@@ -47,6 +48,7 @@ export const PositionDrawingOverlay: React.FC<PositionDrawingOverlayProps> = ({
   height: _height,
   activeDrawingTool,
   onClearDrawingTool,
+  subscribeChartRender,
 }) => {
   const [positions, setPositions] = useState<ChartPosition[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -97,13 +99,15 @@ export const PositionDrawingOverlay: React.FC<PositionDrawingOverlayProps> = ({
 
     chart.timeScale().subscribeVisibleTimeRangeChange(handleRangeChange);
     chart.timeScale().subscribeVisibleLogicalRangeChange(handleRangeChange);
+    const unsubChartRender = subscribeChartRender ? subscribeChartRender(handleRangeChange) : null;
 
     return () => {
       if (animId !== null) cancelAnimationFrame(animId);
       chart.timeScale().unsubscribeVisibleTimeRangeChange(handleRangeChange);
       chart.timeScale().unsubscribeVisibleLogicalRangeChange(handleRangeChange);
+      if (unsubChartRender) unsubChartRender();
     };
-  }, [chart]);
+  }, [chart, subscribeChartRender]);
 
   // 1.6. Global click-away listener: deselect active position when clicking outside
   useEffect(() => {

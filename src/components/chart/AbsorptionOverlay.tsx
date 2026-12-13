@@ -17,6 +17,7 @@ interface AbsorptionOverlayProps {
   width: number;
   height: number;
   timeframe?: string;
+  subscribeChartRender?: (cb: () => void) => () => void;
   onUpdateCoords?: (
     coords: Array<{ event: AbsorptionEvent; cx: number; cy: number; radius: number }>
   ) => void;
@@ -42,6 +43,7 @@ export const AbsorptionOverlay: React.FC<AbsorptionOverlayProps> = ({
   width,
   height,
   timeframe = '1m',
+  subscribeChartRender,
   onUpdateCoords,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -270,16 +272,20 @@ export const AbsorptionOverlay: React.FC<AbsorptionOverlayProps> = ({
     };
     chart.timeScale().subscribeVisibleTimeRangeChange(handleRange);
     chart.timeScale().subscribeVisibleLogicalRangeChange(handleRange);
+    const unsubChartRender = subscribeChartRender ? subscribeChartRender(() => {
+      isDirtyRef.current = true;
+    }) : null;
     return () => {
       chart.timeScale().unsubscribeVisibleTimeRangeChange(handleRange);
       chart.timeScale().unsubscribeVisibleLogicalRangeChange(handleRange);
+      if (unsubChartRender) unsubChartRender();
     };
-  }, [chart, render]);
+  }, [chart, render, subscribeChartRender]);
 
   useEffect(() => {
     isDirtyRef.current = true;
     render();
-  }, [settings, width, height, render]);
+  }, [chart, series, settings, width, height, render]);
 
   if (!settings.enabled) return null;
 

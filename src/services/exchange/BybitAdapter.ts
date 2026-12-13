@@ -363,6 +363,7 @@ export class BybitAdapter implements IExchangeAdapter {
       const side: 'buy' | 'sell' = String(t.side).toLowerCase() === 'buy' ? 'buy' : 'sell';
       return {
         id: String(t.execId || `${t.time}_${p}`),
+        executionId: t.execId ? String(t.execId) : undefined,
         timestamp: parseInt(t.time, 10),
         price: p,
         quantity: q,
@@ -372,6 +373,10 @@ export class BybitAdapter implements IExchangeAdapter {
         exchange: 'bybit' as ExchangeId,
         symbol: sym,
         marketType: category === 'linear' ? ('linear_perpetual' as const) : ('spot' as const),
+        providerName: category === 'linear' ? 'Bybit Linear' : 'Bybit Spot',
+        dataQuality: 'verified_exchange_trade',
+        aggressorMethod: 'exchange_flag',
+        isHistorical: true,
       };
     });
   }

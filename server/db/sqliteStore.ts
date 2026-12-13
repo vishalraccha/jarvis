@@ -5,7 +5,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import initSqlJs, { Database, SqlJsStatic } from 'sql.js';
+import initSqlJs, { type Database, type SqlJsStatic } from 'sql.js';
 
 export interface StoredCandle {
   time: number;
@@ -144,7 +144,7 @@ export class SQLiteStore {
 
     const sym = symbol.toUpperCase();
     const tf = timeframe.toLowerCase();
-    const maxLimit = Math.min(Math.max(1, limit), 2000);
+    const maxLimit = Math.min(Math.max(1, limit), 10000);
 
     const hasStartTime = startTime !== undefined && Number.isFinite(startTime) && startTime > 0;
     const hasEndTime = endTime !== undefined && Number.isFinite(endTime) && endTime > 0;
@@ -243,6 +243,18 @@ export class SQLiteStore {
     } catch {
       return { totalRecords: 0, symbolCounts: {}, dbSizeBytes: 0 };
     }
+  }
+
+  /**
+   * Expose underlying sql.js Database handle for subsystem persistence modules
+   */
+  getRawDb(): Database | null {
+    return this.db;
+  }
+
+  markDirty(): void {
+    this.isDirty = true;
+    this.scheduleSave();
   }
 
   /**

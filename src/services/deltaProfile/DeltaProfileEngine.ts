@@ -106,11 +106,9 @@ export class DeltaProfileEngine {
   public addTrade(trade: MarketTrade): boolean {
     if (!trade || trade.price <= 0 || trade.quantity <= 0) return false;
 
-    // Check symbol match
-    if (trade.symbol) {
-      const cleanTrade = trade.symbol.replace(/[-_/]/g, '').toUpperCase();
-      const cleanEngine = this.symbol.replace(/[-_/]/g, '').toUpperCase();
-      if (cleanTrade !== cleanEngine) return false;
+    // Check symbol match (handles canonical aliases like XAUUSD <-> XAUUSDT)
+    if (trade.symbol && !InstrumentRegistry.symbolsMatch(trade.symbol, this.symbol)) {
+      return false;
     }
 
     // Deduplicate

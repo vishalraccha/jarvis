@@ -21,6 +21,7 @@ interface FootprintCanvasProps {
   footprintEngine: FootprintEngine;
   orderBook?: OrderBookManager;
   settings: FootprintSettings;
+  subscribeChartRender?: (cb: () => void) => () => void;
   width: number;
   height: number;
   onHoverLevel?: (candle: FootprintCandle | null, level: FootprintLevel | null, screenX: number, screenY: number) => void;
@@ -53,6 +54,7 @@ const FootprintCanvasComponent: React.FC<FootprintCanvasProps> = ({
   footprintEngine,
   orderBook,
   settings,
+  subscribeChartRender,
   width,
   height,
   onHoverLevel: _onHoverLevel,
@@ -62,10 +64,18 @@ const FootprintCanvasComponent: React.FC<FootprintCanvasProps> = ({
   const animFrameRef = useRef<number | null>(null);
   const lastRenderTimeRef = useRef<number>(0);
 
-  // Mark dirty whenever props or settings change
+  // Mark dirty whenever props, chart instances, or settings change
   useEffect(() => {
     isDirtyRef.current = true;
-  }, [settings, width, height]);
+  }, [chart, series, footprintEngine, settings, width, height]);
+
+  // Subscribe to parent chart candle/price-scale redraw events
+  useEffect(() => {
+    if (!subscribeChartRender) return;
+    return subscribeChartRender(() => {
+      isDirtyRef.current = true;
+    });
+  }, [subscribeChartRender]);
 
   // Subscribe to FootprintEngine trade updates for zero-lag, event-driven redraws
   useEffect(() => {
@@ -96,12 +106,12 @@ const FootprintCanvasComponent: React.FC<FootprintCanvasProps> = ({
     };
   }, [chart]);
 
-  const render = useCallback(() => {
+  const render = useCallback((): boolean => {
     const canvas = canvasRef.current;
-    if (!canvas || !chart || !series || width <= 0 || height <= 0 || !settings.enabled) return;
+    if (!canvas || !chart || !series || width <= 0 || height <= 0 || !settings.enabled) return false;
 
     const ctx = canvas.getContext('2d', { alpha: true });
-    if (!ctx) return;
+    if (!ctx) return false;
 
     const dpr = Math.min(window.devicePixelRatio || 1, 2.0);
     if (canvas.width !== width * dpr || canvas.height !== height * dpr) {
@@ -116,7 +126,7 @@ const FootprintCanvasComponent: React.FC<FootprintCanvasProps> = ({
     const range = chart.timeScale().getVisibleRange();
     if (!range || (range.to as number) <= (range.from as number)) {
       ctx.restore();
-      return;
+      return false;
     }
 
     const tFromSec = range.from as number;
@@ -125,7 +135,7 @@ const FootprintCanvasComponent: React.FC<FootprintCanvasProps> = ({
     const visibleCandles = footprintEngine.getVisibleCandles(tFromSec, tToSec);
     if (visibleCandles.length === 0) {
       ctx.restore();
-      return;
+      return true;
     }
 
     const timeScale = chart.timeScale();
@@ -583,6 +593,7 @@ const FootprintCanvasComponent: React.FC<FootprintCanvasProps> = ({
     }
 
     ctx.restore();
+    return true;
   }, [chart, series, footprintEngine, settings, width, height]);
 
   // Event-driven lightweight animation frame loop
@@ -593,10 +604,11 @@ const FootprintCanvasComponent: React.FC<FootprintCanvasProps> = ({
     const tick = () => {
       if (!active) return;
       const now = performance.now();
-      if (isDirtyRef.current && now - lastRenderTimeRef.current >= 30) {
+      if (isDirtyRef.current && now - lastRenderTimeRef.current >= 28) {
         lastRenderTimeRef.current = now;
-        isDirtyRef.current = false;
-        render();
+        if (render()) {
+          isDirtyRef.current = false;
+        }
       }
       animFrameRef.current = requestAnimationFrame(tick);
     };

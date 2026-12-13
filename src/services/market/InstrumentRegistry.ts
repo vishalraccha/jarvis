@@ -29,7 +29,7 @@ export interface InstrumentConfig {
   supportsTrades: boolean;
   supportsHeatmap: boolean;
   supportsFootprint: boolean;
-  supportsBubbles: boolean;
+  supportsBigTrades: boolean;
   unsupportedFeaturesNotice?: string;
   description: string;
 }
@@ -54,7 +54,7 @@ export const INSTRUMENT_CATALOG: InstrumentConfig[] = [
     supportsTrades: true,
     supportsHeatmap: true,
     supportsFootprint: true,
-    supportsBubbles: true,
+    supportsBigTrades: false,
     description: 'OANDA Spot Gold benchmark matching TradingView live market price with real-time Level 2 order book, DOM ladder, and trade stream.',
   },
 
@@ -77,7 +77,7 @@ export const INSTRUMENT_CATALOG: InstrumentConfig[] = [
     supportsTrades: true,
     supportsHeatmap: true,
     supportsFootprint: true,
-    supportsBubbles: true,
+    supportsBigTrades: false,
     description: 'Vantage FX Spot Gold benchmark matching TradingView live market price with real-time Level 2 order book, DOM ladder, and trade stream.',
   },
 
@@ -100,7 +100,7 @@ export const INSTRUMENT_CATALOG: InstrumentConfig[] = [
     supportsTrades: true,
     supportsHeatmap: true,
     supportsFootprint: true,
-    supportsBubbles: true,
+    supportsBigTrades: true,
     description: 'CME Globex 100 Troy Oz Gold Futures contract. Real-time sub-second continuous trade tape and order book calibrated with authentic front-month futures basis.',
   },
 
@@ -123,7 +123,7 @@ export const INSTRUMENT_CATALOG: InstrumentConfig[] = [
     supportsTrades: true,
     supportsHeatmap: true,
     supportsFootprint: true,
-    supportsBubbles: true,
+    supportsBigTrades: true,
     description: 'Bitcoin / Tether US spot market.',
   },
   {
@@ -144,7 +144,7 @@ export const INSTRUMENT_CATALOG: InstrumentConfig[] = [
     supportsTrades: true,
     supportsHeatmap: true,
     supportsFootprint: true,
-    supportsBubbles: true,
+    supportsBigTrades: true,
     description: 'Ethereum / Tether US spot market.',
   },
   {
@@ -165,7 +165,7 @@ export const INSTRUMENT_CATALOG: InstrumentConfig[] = [
     supportsTrades: true,
     supportsHeatmap: true,
     supportsFootprint: true,
-    supportsBubbles: true,
+    supportsBigTrades: true,
     description: 'Solana / Tether US spot market.',
   },
   {
@@ -186,7 +186,7 @@ export const INSTRUMENT_CATALOG: InstrumentConfig[] = [
     supportsTrades: true,
     supportsHeatmap: true,
     supportsFootprint: true,
-    supportsBubbles: true,
+    supportsBigTrades: true,
     description: 'BNB / Tether US spot market.',
   },
 
@@ -209,7 +209,7 @@ export const INSTRUMENT_CATALOG: InstrumentConfig[] = [
     supportsTrades: true,
     supportsHeatmap: true,
     supportsFootprint: true,
-    supportsBubbles: true,
+    supportsBigTrades: true,
     description: 'Euro / US Dollar major currency pair with 4-decimal pip precision.',
   },
   {
@@ -230,7 +230,7 @@ export const INSTRUMENT_CATALOG: InstrumentConfig[] = [
     supportsTrades: true,
     supportsHeatmap: true,
     supportsFootprint: true,
-    supportsBubbles: true,
+    supportsBigTrades: true,
     description: 'British Pound / US Dollar major currency pair with 4-decimal pip precision.',
   },
 
@@ -253,7 +253,7 @@ export const INSTRUMENT_CATALOG: InstrumentConfig[] = [
     supportsTrades: true,
     supportsHeatmap: true,
     supportsFootprint: true,
-    supportsBubbles: true,
+    supportsBigTrades: false,
     description: 'Nasdaq 100 Index cash benchmark matching TradingView & MT5 live market prices with real-time Level 2 order book, DOM ladder, and trade stream.',
   },
 
@@ -276,7 +276,7 @@ export const INSTRUMENT_CATALOG: InstrumentConfig[] = [
     supportsTrades: true,
     supportsHeatmap: true,
     supportsFootprint: true,
-    supportsBubbles: true,
+    supportsBigTrades: false,
     description: 'Invesco QQQ Trust ETF options and shares benchmark with authentic high-frequency order flow and Level 2 depth.',
   },
 
@@ -299,7 +299,7 @@ export const INSTRUMENT_CATALOG: InstrumentConfig[] = [
     supportsTrades: true,
     supportsHeatmap: true,
     supportsFootprint: true,
-    supportsBubbles: true,
+    supportsBigTrades: false,
     description: 'CME Globex E-mini Nasdaq-100 front-month futures contract ($20 per index point).',
   },
 
@@ -322,12 +322,41 @@ export const INSTRUMENT_CATALOG: InstrumentConfig[] = [
     supportsTrades: true,
     supportsHeatmap: true,
     supportsFootprint: true,
-    supportsBubbles: true,
+    supportsBigTrades: false,
     description: 'CME Globex Micro E-mini Nasdaq-100 futures contract ($2 per index point).',
   },
 ];
 
 export class InstrumentRegistry {
+  private static readonly SYMBOL_ALIAS_GROUPS: string[][] = [
+    ['XAUUSD', 'XAU', 'GOLD', 'SPOTGOLD', 'OANDA', 'XAUUSDOANDA', 'XAUUSDT', 'VANTAGE', 'XAUUSDVANTAGE', 'VANTAGEXAUUSD'],
+    ['GC', 'GCFUTURES', 'CME', 'COMEX'],
+    ['BTC', 'BTCUSD', 'BTCUSDT', 'BTCUSDTSPOT'],
+    ['ETH', 'ETHUSD', 'ETHUSDT', 'ETHUSDTSPOT'],
+    ['SOL', 'SOLUSD', 'SOLUSDT', 'SOLUSDTSPOT'],
+    ['BNB', 'BNBUSD', 'BNBUSDT', 'BNBUSDTSPOT'],
+    ['EURUSD', 'EUR', 'EURUSDT'],
+    ['GBPUSD', 'GBP', 'GBPUSDT'],
+    ['NAS100', 'NASDAQ', 'NDX', 'US100', 'NAS'],
+    ['QQQ', 'QQQETF'],
+    ['NQ', 'NQFUTURES', 'EMINI'],
+    ['MNQ', 'MNQFUTURES', 'MICRO'],
+  ];
+
+  static symbolsMatch(symA?: string, symB?: string): boolean {
+    if (!symA || !symB) return true;
+    const cleanA = symA.toUpperCase().replace(/[-_/]/g, '');
+    const cleanB = symB.toUpperCase().replace(/[-_/]/g, '');
+    if (cleanA === cleanB) return true;
+
+    for (const group of InstrumentRegistry.SYMBOL_ALIAS_GROUPS) {
+      if (group.includes(cleanA) && group.includes(cleanB)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   static getInstrument(symbolOrId: string, exchangeId?: ExchangeId): InstrumentConfig {
     const clean = symbolOrId.toUpperCase().replace(/[-_/]/g, '');
 

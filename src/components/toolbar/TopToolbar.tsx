@@ -34,6 +34,8 @@ import {
   Clock,
   MoreHorizontal,
   ShieldCheck,
+  RefreshCw,
+  Newspaper,
 } from 'lucide-react';
 import { CandleTimeframe, ConnectionState, ExchangeId, LatencyMetrics } from '../../types/market';
 import { TerminalPreferences } from '../../types/settings';
@@ -57,10 +59,13 @@ interface TopToolbarProps {
   onToggleFullscreen: () => void;
   isFullscreen: boolean;
   onOpenHeatmapSettings?: () => void;
-  onOpenBubbleSettings?: () => void;
+  onOpenBigTradesSettings?: () => void;
+  bigTradesSubtitle?: string;
   onOpenVwapSettings?: () => void;
   onOpenDepthProfileSettings?: () => void;
   onOpenDeltaProfileSettings?: () => void;
+  onOpenCvdSettings?: () => void;
+  cvdSubtitle?: string;
   onOpenFootprintSettings?: () => void;
   onOpenAbsorptionSettings?: () => void;
   onOpenDiagnostics: () => void;
@@ -74,6 +79,11 @@ interface TopToolbarProps {
   onSelectDrawingTool?: (tool: PositionType | null) => void;
   onOpenGexTerminal?: () => void;
   gexMetrics?: GexMetrics | null;
+  onRefreshMarket?: () => void;
+  isRefreshingMarket?: boolean;
+  activeTab?: 'chart' | 'news';
+  onSelectTab?: (tab: 'chart' | 'news') => void;
+  hasImminentHighImpactNews?: boolean;
 }
 
 const SUPPORTED_TIMEFRAMES: CandleTimeframe[] = ['1m', '3m', '5m', '15m', '30m', '1h', '2h', '4h', '1d'];
@@ -201,10 +211,13 @@ const TopToolbarComponent: React.FC<TopToolbarProps> = ({
   onToggleFullscreen,
   isFullscreen,
   onOpenHeatmapSettings,
-  onOpenBubbleSettings,
+  onOpenBigTradesSettings,
+  bigTradesSubtitle,
   onOpenVwapSettings,
   onOpenDepthProfileSettings,
   onOpenDeltaProfileSettings,
+  onOpenCvdSettings,
+  cvdSubtitle,
   onOpenFootprintSettings,
   onOpenAbsorptionSettings,
   onOpenDiagnostics,
@@ -218,6 +231,11 @@ const TopToolbarComponent: React.FC<TopToolbarProps> = ({
   onSelectDrawingTool,
   onOpenGexTerminal,
   gexMetrics,
+  onRefreshMarket,
+  isRefreshingMarket = false,
+  activeTab = 'chart',
+  onSelectTab,
+  hasImminentHighImpactNews = false,
 }) => {
   const [openMenu, setOpenMenu] = useState<MenuType | null>(null);
   const toolbarRef = useRef<HTMLElement | null>(null);
@@ -394,8 +412,9 @@ const TopToolbarComponent: React.FC<TopToolbarProps> = ({
     preferences.showDepthProfile,
     preferences.showGexProfile,
     preferences.showDeltaProfile,
+    preferences.showCvd,
     preferences.showFootprint,
-    preferences.showBubbles,
+    preferences.showBigTrades,
     preferences.showVwap,
     preferences.showAbsorption,
     preferences.showGex,
@@ -907,26 +926,29 @@ const TopToolbarComponent: React.FC<TopToolbarProps> = ({
                 settingsTitle="Absorption Settings (A & A+, Zone Defense, Multipliers)"
               />
               <ToolItem
-                icon={<CircleDot size={14} style={{ color: '#38bdf8' }} />}
-                title="Trade Volume Bubbles"
-                subtitle={`Min: ${preferences.bubbles.minTradeNotional === 0 ? 'All Trades' : '$' + (preferences.bubbles.minTradeNotional / 1000) + 'k+'} • Market Orders`}
-                active={preferences.showBubbles}
+                icon={<CircleDot size={14} style={{ color: '#00e5c8' }} />}
+                title="Big Trades"
+                subtitle={
+                  bigTradesSubtitle ||
+                  `${preferences.bigTrades?.filterMode === 'manual' ? 'Manual Filter' : `Auto • ${(preferences.bigTrades?.intensity || 'medium').toUpperCase()}`} • ${preferences.bigTrades?.calculationMode === 'separate' ? 'Separate' : preferences.bigTrades?.calculationMode === 'mbo' ? 'MBO' : 'Cumulative'}`
+                }
+                active={preferences.showBigTrades}
                 onToggle={(targetVal) => {
-                  const next = typeof targetVal === 'boolean' ? targetVal : !preferences.showBubbles;
+                  const next = typeof targetVal === 'boolean' ? targetVal : !preferences.showBigTrades;
                   onUpdatePreferences({
-                    showBubbles: next,
-                    bubbles: { ...preferences.bubbles, enabled: next },
+                    showBigTrades: next,
+                    bigTrades: { ...preferences.bigTrades, enabled: next },
                   });
                 }}
                 onOpenSettings={
-                  onOpenBubbleSettings
+                  onOpenBigTradesSettings
                     ? () => {
                         setOpenMenu(null);
-                        onOpenBubbleSettings();
+                        onOpenBigTradesSettings();
                       }
                     : undefined
                 }
-                settingsTitle="Bubble Settings (Min Size, Scaling, Colors)"
+                settingsTitle="Big Trades Settings (Filter, Size, Colors)"
               />
               <ToolItem
                 icon={<BarChart2 size={14} style={{ color: '#00e676' }} />}
@@ -949,6 +971,28 @@ const TopToolbarComponent: React.FC<TopToolbarProps> = ({
                     : undefined
                 }
                 settingsTitle="Delta Profile Settings (Range, Ticks, POC, Trapped Traders)"
+              />
+              <ToolItem
+                icon={<Activity size={14} style={{ color: '#38bdf8' }} />}
+                title="Cumulative Volume Delta (CVD)"
+                subtitle={cvdSubtitle || `${(preferences.cvd?.visualizationMode || 'line').toUpperCase()} • ${(preferences.cvd?.resetMode || 'session').toUpperCase()} Reset`}
+                active={preferences.showCvd}
+                onToggle={(targetVal) => {
+                  const next = typeof targetVal === 'boolean' ? targetVal : !preferences.showCvd;
+                  onUpdatePreferences({
+                    showCvd: next,
+                    cvd: { ...preferences.cvd, enabled: next },
+                  });
+                }}
+                onOpenSettings={
+                  onOpenCvdSettings
+                    ? () => {
+                        setOpenMenu(null);
+                        onOpenCvdSettings();
+                      }
+                    : undefined
+                }
+                settingsTitle="CVD Settings (Mode, Reset, Split, Divergence, Alerts)"
               />
 
               {/* GROUP 3: Liquidity */}
@@ -1125,6 +1169,22 @@ const TopToolbarComponent: React.FC<TopToolbarProps> = ({
                   </div>
                   {activeDrawingTool === 'SHORT' && <Check size={13} style={{ color: '#f87171' }} />}
                 </div>
+
+                {onRefreshMarket && (
+                  <div
+                    className="terminal-menu-item action-btn"
+                    onClick={() => {
+                      setOpenMenu(null);
+                      onRefreshMarket();
+                    }}
+                    style={{ color: isRefreshingMarket ? '#38bdf8' : '#e2e8f0' }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+                      <RefreshCw size={13} className={isRefreshingMarket ? 'animate-spin' : ''} color="#38bdf8" />
+                      <span>{isRefreshingMarket ? 'Syncing Market Data...' : 'Refresh Market (Candles & COB)'}</span>
+                    </div>
+                  </div>
+                )}
 
                 <div className="terminal-menu-divider" />
                 <div className="terminal-menu-header">Chart Display Mode</div>
@@ -1410,6 +1470,83 @@ const TopToolbarComponent: React.FC<TopToolbarProps> = ({
               </button>
             </div>
           </>
+        )}
+
+        {/* Dedicated Market Data & Chart Refresh Button (Preserves active tools & AI) */}
+        {onRefreshMarket && (
+          <button
+            type="button"
+            className={`terminal-dropdown-btn toolbar-refresh-btn ${isRefreshingMarket ? 'active' : ''}`}
+            onClick={onRefreshMarket}
+            disabled={isRefreshingMarket}
+            style={{
+              height: 26,
+              padding: '0 8px',
+              fontSize: 11,
+              fontWeight: 700,
+              background: isRefreshingMarket ? 'rgba(56, 189, 248, 0.18)' : 'rgba(255, 255, 255, 0.04)',
+              border: `1px solid ${isRefreshingMarket ? 'rgba(56, 189, 248, 0.5)' : 'rgba(255, 255, 255, 0.12)'}`,
+              color: isRefreshingMarket ? '#38bdf8' : '#e2e8f0',
+              display: 'flex',
+              alignItems: 'center',
+              gap: 5,
+              cursor: isRefreshingMarket ? 'default' : 'pointer',
+              borderRadius: 4,
+              boxShadow: isRefreshingMarket ? '0 0 10px rgba(56, 189, 248, 0.35)' : 'none',
+              transition: 'all 0.2s ease',
+            }}
+            title="Refresh Chart Candles, COB Order Book & Indicators (Preserves all active tools & AI)"
+          >
+            <RefreshCw
+              size={12}
+              className={isRefreshingMarket ? 'animate-spin' : ''}
+              style={{ color: isRefreshingMarket ? '#38bdf8' : '#38bdf8', flexShrink: 0 }}
+            />
+            <span className="toolbar-refresh-text" style={{ fontSize: 11, fontWeight: 700 }}>
+              {isRefreshingMarket ? 'Syncing...' : 'Refresh'}
+            </span>
+          </button>
+        )}
+
+        {/* Dedicated NEWS Topbar Tab (Opens Full-Page News & Economic Calendar Terminal) */}
+        {onSelectTab && (
+          <button
+            type="button"
+            className={`terminal-dropdown-btn ${activeTab === 'news' ? 'active' : ''}`}
+            onClick={() => onSelectTab(activeTab === 'news' ? 'chart' : 'news')}
+            title="Open Full-Page JARVIS Economic Calendar & News Intelligence Terminal"
+            style={{
+              height: 26,
+              padding: isMobileScreen ? '0 6px' : '0 9px',
+              fontSize: isMobileScreen ? 10 : 11,
+              fontWeight: 800,
+              letterSpacing: '0.03em',
+              background: activeTab === 'news' ? '#22252c' : 'rgba(255, 255, 255, 0.04)',
+              border: activeTab === 'news' ? '1px solid rgba(255, 255, 255, 0.35)' : '1px solid rgba(255, 255, 255, 0.12)',
+              color: activeTab === 'news' ? '#f4f4f6' : '#d4d4d8',
+              display: 'flex',
+              alignItems: 'center',
+              gap: 4,
+              borderRadius: 4,
+              cursor: 'pointer',
+              position: 'relative',
+              flexShrink: 0,
+            }}
+          >
+            <Newspaper size={12} style={{ color: activeTab === 'news' ? '#f4f4f6' : '#9ca3af' }} />
+            <span>NEWS</span>
+            {hasImminentHighImpactNews && (
+              <span
+                style={{
+                  width: 6,
+                  height: 6,
+                  borderRadius: '50%',
+                  background: '#ef4444',
+                  boxShadow: '0 0 6px #ef4444',
+                }}
+              />
+            )}
+          </button>
         )}
       </div>
 

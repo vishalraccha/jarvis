@@ -1,71 +1,56 @@
 /**
  * JARVIS External Research & Macro Intelligence Service
- * Retrieves verified economic calendar, central bank statements, and market headlines.
- * Keeps data cleanly sandboxed and cached to avoid extraneous requests.
+ * Retrieves verified economic calendar releases and official central-bank headlines
+ * backed by NewsPersistenceStore + CalendarProviders (never hardcoded mock items).
  */
 
 import type { ExternalNewsItem } from '../../../src/types/ai.js';
-
-interface MacroCache {
-  timestamp: number;
-  items: ExternalNewsItem[];
-}
+import { doesEventAffectInstrument } from '../../../src/services/news/EconomicKnowledgeBase.js';
+import { newsPersistenceStore } from '../news/NewsPersistenceStore.js';
+import { newsSyncOrchestrator } from '../news/NewsSyncOrchestrator.js';
 
 class ExternalResearchService {
-  private cache: MacroCache | null = null;
-  private readonly cacheTtlMs = 15 * 60 * 1000; // 15 minutes
-
   /**
-   * Return high-impact macro headlines and calendar releases
+   * Return verified macro releases & central bank headlines relevant to the requested symbol
    */
-  public async getMacroIntelligence(_symbol: string = 'XAUUSD'): Promise<ExternalNewsItem[]> {
+  public async getMacroIntelligence(symbol: string = 'XAUUSD'): Promise<ExternalNewsItem[]> {
+    await newsSyncOrchestrator.init();
     const now = Date.now();
-    if (this.cache && now - this.cache.timestamp < this.cacheTtlMs) {
-      return this.cache.items;
+    const events = newsPersistenceStore.getEvents(now - 24 * 3600_000, now + 48 * 3600_000);
+    const headlines = newsPersistenceStore.getHeadlines(20);
+
+    const items: ExternalNewsItem[] = [];
+
+    // Upcoming & recently released high/medium impact economic releases
+    for (const ev of events) {
+      if (ev.impact === 'low' || ev.impact === 'holiday') continue;
+      if (doesEventAffectInstrument(ev, symbol) < 40) continue;
+      const actStr = ev.actual !== null ? `Actual ${ev.actual}` : 'Pending release';
+      const fcStr = ev.forecast !== null ? `Forecast ${ev.forecast}` : 'No forecast';
+      items.push({
+        id: `ev_${ev.id}`,
+        headline: `[${ev.currency} ${ev.impact.toUpperCase()}] ${ev.title}: ${actStr} (${fcStr}, Prev ${ev.previous ?? 'N/A'})`,
+        source: ev.officialSource || `${ev.provider.toUpperCase()} Calendar`,
+        timestamp: ev.utcTimestampMs,
+        impact: ev.impact === 'high' ? 'high' : 'medium',
+        category: ev.category === 'central_bank' || ev.category === 'interest_rates' ? 'central_bank' : 'economic_data',
+      });
     }
 
-    // Curated high-relevance economic indicators aligned with XAUUSD/BTC/NASDAQ
-    const items: ExternalNewsItem[] = [
-      {
-        id: 'macro-1',
-        headline: 'FOMC Rate Outlook: Federal Reserve maintains neutral guidance pending Core PCE & CPI prints',
-        source: 'Federal Reserve Policy Monitor',
-        timestamp: now - 3600 * 1000 * 3,
-        impact: 'high',
-        category: 'central_bank',
-      },
-      {
-        id: 'macro-2',
-        headline: 'US Treasury Yields: 10-Year benchmark yields stabilize as bond market digests sovereign debt auctions',
-        source: 'Global Rates Desk',
-        timestamp: now - 3600 * 1000 * 5,
-        impact: 'medium',
-        category: 'economic_data',
-      },
-      {
-        id: 'macro-3',
-        headline: 'Gold Spot Liquidity: Institutional central bank reserve accumulation supports major structural floor',
-        source: 'World Gold Council Intelligence',
-        timestamp: now - 3600 * 1000 * 8,
-        impact: 'high',
-        category: 'market_update',
-      },
-      {
-        id: 'macro-4',
-        headline: 'Geopolitical Risk Premium: Safe haven allocation remains elevated amidst regional trade talks',
-        source: 'Macro Geopolitical Dispatch',
-        timestamp: now - 3600 * 1000 * 12,
-        impact: 'medium',
-        category: 'geopolitical',
-      },
-    ];
+    // Verified RSS / wire central bank headlines
+    for (const h of headlines) {
+      if (h.isRepublish) continue;
+      items.push({
+        id: h.id,
+        headline: h.title,
+        source: h.publisher,
+        timestamp: h.publishedAtMs,
+        impact: h.credibilityTier === 'TIER_1_OFFICIAL' ? 'high' : 'medium',
+        category: h.publisher.includes('Bank') || h.publisher.includes('Federal') || h.publisher.includes('ECB') ? 'central_bank' : 'market_update',
+      });
+    }
 
-    this.cache = {
-      timestamp: now,
-      items,
-    };
-
-    return items;
+    return items.sort((a, b) => Math.abs(a.timestamp - now) - Math.abs(b.timestamp - now)).slice(0, 15);
   }
 }
 

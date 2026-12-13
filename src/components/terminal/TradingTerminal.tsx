@@ -7,7 +7,8 @@ import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react'
 import { TopToolbar } from '../toolbar/TopToolbar';
 import { JarvisChart, JarvisChartHandles } from '../chart/JarvisChart';
 import { HeatmapSettingsModal } from '../settings/HeatmapSettingsModal';
-import { BubbleSettingsModal } from '../settings/BubbleSettingsModal';
+import { BigTradesSettingsModal } from '../settings/BigTradesSettingsModal';
+import { CvdSettingsModal } from '../settings/CvdSettingsModal';
 import { DepthProfileSettingsModal } from '../settings/DepthProfileSettingsModal';
 import { DeltaProfileSettingsModal } from '../settings/DeltaProfileSettingsModal';
 import { FootprintSettingsModal } from '../settings/FootprintSettingsModal';
@@ -15,6 +16,8 @@ import { VwapSettingsModal } from '../settings/VwapSettingsModal';
 import { AbsorptionSettingsModal } from '../settings/AbsorptionSettingsModal';
 import { OrderBookDiagnosticsModal } from '../diagnostics/OrderBookDiagnosticsModal';
 import { MarketDataComparisonModal } from '../diagnostics/MarketDataComparisonModal';
+import { NewsTerminal } from '../news/NewsTerminal';
+import { newsClientService, ActiveNewsNotification } from '../../services/news/NewsClientService';
 import { canonicalMarketDataEngine } from '../../services/market/CanonicalMarketDataEngine';
 import { CacheSettingsModal } from '../settings/CacheSettingsModal';
 import { AbsorptionEngine } from '../../services/absorption/AbsorptionEngine';
@@ -40,7 +43,8 @@ import { InstrumentRegistry } from '../../services/market/InstrumentRegistry';
 import { MarketSessionService } from '../../services/market/MarketSessionService';
 import { OrderBookManager } from '../../services/orderbook/OrderBookManager';
 import { HeatmapEngine } from '../../services/heatmap/HeatmapEngine';
-import { TradeBubbleManager } from '../../services/bubbles/TradeBubbleManager';
+import { BigTradesEngine } from '../../services/bigTrades/BigTradesEngine';
+import { CvdEngine } from '../../services/cvd/CvdEngine';
 import { LiquidityShiftDetector } from '../../services/heatmap/LiquidityShiftDetector';
 import { FootprintEngine, getSymbolDefaultFootprintTick } from '../../services/footprint/FootprintEngine';
 import { DeltaProfileEngine } from '../../services/deltaProfile/DeltaProfileEngine';
@@ -52,14 +56,18 @@ import { FEATURES, shouldUseBackendStorage } from '../../config/features';
 import {
   DEFAULT_TERMINAL_PREFERENCES,
   DEFAULT_HEATMAP_SETTINGS,
-  DEFAULT_BUBBLE_SETTINGS,
+  DEFAULT_BIG_TRADES_SETTINGS,
+  DEFAULT_CVD_SETTINGS,
   DEFAULT_DEPTH_PROFILE_SETTINGS,
   DEFAULT_FOOTPRINT_SETTINGS,
   DEFAULT_VWAP_SETTINGS,
   DEFAULT_GEX_SETTINGS,
   DEFAULT_DELTA_PROFILE_SETTINGS,
   TerminalPreferences,
+  migrateLegacyTerminalPreferences,
 } from '../../types/settings';
+import { BigTradeAlertEvent } from '../../types/bigTrades';
+import { CvdAlertEvent } from '../../types/cvd';
 import { ConnectionState, LatencyMetrics } from '../../types/market';
 import { HeatmapTimeSlice } from '../../types/heatmap';
 import { PositionType } from '../../types/position';
@@ -83,7 +91,32 @@ export const TradingTerminal: React.FC<TradingTerminalProps> = ({ onLockTerminal
 
   // Modal states
   const [isHeatmapSettingsOpen, setIsHeatmapSettingsOpen] = useState(false);
-  const [isBubbleSettingsOpen, setIsBubbleSettingsOpen] = useState(false);
+  const [isBigTradesSettingsOpen, setIsBigTradesSettingsOpen] = useState(false);
+  const [bigTradeAlertToast, setBigTradeAlertToast] = useState<BigTradeAlertEvent | null>(null);
+  const [isCvdSettingsOpen, setIsCvdSettingsOpen] = useState(false);
+  const [cvdAlertToast, setCvdAlertToast] = useState<CvdAlertEvent | null>(null);
+  const [activeWorkspaceTab, setActiveWorkspaceTab] = useState<'chart' | 'news'>('chart');
+  const [newsAlertToast, setNewsAlertToast] = useState<ActiveNewsNotification | null>(null);
+  const [hasImminentNews, setHasImminentNews] = useState(false);
+
+  // Initialize Live News SSE stream & non-duplicate release notifications
+  useEffect(() => {
+    newsClientService.startLiveStream();
+    const unsubAlert = newsClientService.onAlert((alert) => {
+      setNewsAlertToast(alert);
+      setTimeout(() => {
+        setNewsAlertToast((cur) => (cur?.id === alert.id ? null : cur));
+      }, 7500);
+    });
+    const unsubState = newsClientService.subscribe(() => {
+      const risk = newsClientService.getCachedOrSyncRiskSummary(preferencesRef.current.symbol);
+      setHasImminentNews(risk.riskLevel === 'HIGH_IMMINENT');
+    });
+    return () => {
+      unsubAlert();
+      unsubState();
+    };
+  }, []);
   const [isDepthProfileSettingsOpen, setIsDepthProfileSettingsOpen] = useState(false);
   const [isDeltaProfileSettingsOpen, setIsDeltaProfileSettingsOpen] = useState(false);
   const [isFootprintSettingsOpen, setIsFootprintSettingsOpen] = useState(false);
@@ -116,6 +149,7 @@ export const TradingTerminal: React.FC<TradingTerminalProps> = ({ onLockTerminal
     return () => window.removeEventListener('resize', handleResize);
   }, []);
   const [activeDrawingTool, setActiveDrawingTool] = useState<PositionType | null>(null);
+  const [isRefreshingMarket, setIsRefreshingMarket] = useState(false);
 
   // GEX States
   const [isGexTerminalOpen, setIsGexTerminalOpen] = useState(false);
@@ -147,11 +181,17 @@ export const TradingTerminal: React.FC<TradingTerminalProps> = ({ onLockTerminal
   const heatmapEngine = useMemo(() => new HeatmapEngine(250), []);
   const heatmapEngineRef = useRef(heatmapEngine);
 
-  const bubbleManager = useMemo(
-    () => new TradeBubbleManager(DEFAULT_TERMINAL_PREFERENCES.bubbles),
+  const bigTradesEngine = useMemo(
+    () => new BigTradesEngine(DEFAULT_TERMINAL_PREFERENCES.bigTrades),
     []
   );
-  const bubbleManagerRef = useRef(bubbleManager);
+  const bigTradesEngineRef = useRef(bigTradesEngine);
+
+  const cvdEngine = useMemo(
+    () => new CvdEngine(DEFAULT_TERMINAL_PREFERENCES.cvd),
+    []
+  );
+  const cvdEngineRef = useRef(cvdEngine);
 
   const shiftDetector = useMemo(() => new LiquidityShiftDetector(), []);
   const shiftDetectorRef = useRef(shiftDetector);
@@ -202,6 +242,9 @@ export const TradingTerminal: React.FC<TradingTerminalProps> = ({ onLockTerminal
   // 1. Load preferences from IndexedDB on startup
   useEffect(() => {
     footprintEngineRef.current.setOrderBook(orderBookRef.current);
+    bigTradesEngineRef.current.setOrderBook(orderBookRef.current);
+    cvdEngineRef.current.setOrderBook(orderBookRef.current);
+    cvdEngineRef.current.setBigTradesEngine(bigTradesEngineRef.current);
     absorptionEngineRef.current.setOrderBook(orderBookRef.current);
     absorptionEngineRef.current.setHeatmapEngine(heatmapEngineRef.current);
     aiToolRegistry.setContext({
@@ -209,23 +252,55 @@ export const TradingTerminal: React.FC<TradingTerminalProps> = ({ onLockTerminal
       footprintEngine: footprintEngineRef.current,
       absorptionEngine: absorptionEngineRef.current,
       heatmapEngine: heatmapEngineRef.current,
-      bubbleManager: bubbleManagerRef.current,
+      bigTradesEngine: bigTradesEngineRef.current,
+      cvdEngine: cvdEngineRef.current,
       deltaProfileEngine: deltaProfileEngineRef.current,
+    });
+
+    const unsubCvdAlerts = cvdEngineRef.current.subscribeAlerts((alert) => {
+      setCvdAlertToast(alert);
+      setTimeout(() => {
+        setCvdAlertToast((cur) => (cur?.id === alert.id ? null : cur));
+      }, 4500);
+    });
+
+    const unsubBigTradeAlerts = bigTradesEngineRef.current.subscribeAlerts((alert) => {
+      setBigTradeAlertToast(alert);
+      const settings = bigTradesEngineRef.current.getActiveSettings();
+      if (settings.alertSound && typeof window !== 'undefined' && typeof (window as any).AudioContext !== 'undefined') {
+        try {
+          const AudioCtx = (window as any).AudioContext || (window as any).webkitAudioContext;
+          const ctx = new AudioCtx();
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = 'sine';
+          osc.frequency.value = alert.side === 'buy' ? 660 : 440;
+          gain.gain.value = 0.05;
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start();
+          osc.stop(ctx.currentTime + 0.14);
+        } catch {}
+      }
+      setTimeout(() => {
+        setBigTradeAlertToast((cur) => (cur?.id === alert.id ? null : cur));
+      }, 4500);
     });
 
     indexedDBCache.loadPreferences().then((stored) => {
       if (stored) {
-        const inst = stored.symbol ? InstrumentRegistry.getInstrument(stored.symbol, stored.exchange) : null;
+        const migrated = migrateLegacyTerminalPreferences(stored as any);
+        const inst = migrated.symbol ? InstrumentRegistry.getInstrument(migrated.symbol, migrated.exchange) : null;
         const safeSymbol = inst ? inst.symbol : DEFAULT_TERMINAL_PREFERENCES.symbol;
         const safeExchange = inst ? inst.providerId : DEFAULT_TERMINAL_PREFERENCES.exchange;
 
         // Mandate: At starting, all indicators and order-flow tools start disabled; user enables manually
         const activeDefaults: TerminalPreferences = {
           ...DEFAULT_TERMINAL_PREFERENCES,
-          ...stored,
+          ...migrated,
           symbol: safeSymbol,
           exchange: safeExchange,
-          showBubbles: false,
+          showBigTrades: false,
           showAbsorption: false,
           showHeatmap: false,
           showDepthProfile: false,
@@ -239,7 +314,7 @@ export const TradingTerminal: React.FC<TradingTerminalProps> = ({ onLockTerminal
           showCandles: true,
           heatmap: {
             ...DEFAULT_HEATMAP_SETTINGS,
-            ...stored.heatmap,
+            ...migrated.heatmap,
             colorScale: 'bookmap',
             removeTradedLiquidity: false,
             minLiquidityQty: 0,
@@ -248,46 +323,47 @@ export const TradingTerminal: React.FC<TradingTerminalProps> = ({ onLockTerminal
           },
           depthProfile: {
             ...DEFAULT_DEPTH_PROFILE_SETTINGS,
-            ...stored.depthProfile,
+            ...migrated.depthProfile,
             enabled: false,
             widthPx: 210,
           },
-          bubbles: {
-            ...DEFAULT_BUBBLE_SETTINGS,
-            ...stored.bubbles,
+          bigTrades: {
+            ...DEFAULT_BIG_TRADES_SETTINGS,
+            ...migrated.bigTrades,
             enabled: false,
           },
           absorption: {
             ...DEFAULT_ABSORPTION_SETTINGS,
-            ...stored.absorption,
+            ...migrated.absorption,
             enabled: false,
           },
           footprint: {
             ...DEFAULT_FOOTPRINT_SETTINGS,
-            ...stored.footprint,
+            ...migrated.footprint,
             enabled: false,
             showSideProfile: false,
           },
           vwap: {
             ...DEFAULT_VWAP_SETTINGS,
-            ...stored.vwap,
+            ...migrated.vwap,
             enabled: false,
           },
           gex: {
             ...DEFAULT_GEX_SETTINGS,
-            ...stored.gex,
+            ...migrated.gex,
             enabled: false,
             showChartOverlay: false,
             showProfileLadder: false,
           },
           deltaProfile: {
             ...DEFAULT_DELTA_PROFILE_SETTINGS,
-            ...stored.deltaProfile,
+            ...migrated.deltaProfile,
             enabled: false,
           },
         };
         setPreferences(activeDefaults);
-        bubbleManagerRef.current.updateSettings(activeDefaults.bubbles);
+        bigTradesEngineRef.current.updateSettings(activeDefaults.bigTrades);
+        cvdEngineRef.current.updateSettings(activeDefaults.cvd);
         absorptionEngineRef.current.updateSettings(activeDefaults.absorption);
         footprintEngineRef.current.updateSettings(activeDefaults.footprint);
         deltaProfileEngineRef.current.updateSettings(activeDefaults.deltaProfile);
@@ -298,11 +374,16 @@ export const TradingTerminal: React.FC<TradingTerminalProps> = ({ onLockTerminal
           activeDefaults.heatmap.opacity
         );
       } else {
-        bubbleManagerRef.current.updateSettings(DEFAULT_TERMINAL_PREFERENCES.bubbles);
+        bigTradesEngineRef.current.updateSettings(DEFAULT_TERMINAL_PREFERENCES.bigTrades);
+        cvdEngineRef.current.updateSettings(DEFAULT_CVD_SETTINGS);
         absorptionEngineRef.current.updateSettings(DEFAULT_TERMINAL_PREFERENCES.absorption);
         footprintEngineRef.current.updateSettings(DEFAULT_TERMINAL_PREFERENCES.footprint);
       }
     });
+    return () => {
+      unsubBigTradeAlerts();
+      unsubCvdAlerts();
+    };
   }, []);
 
   const handleUpdatePreferences = useCallback((patch: Partial<TerminalPreferences>) => {
@@ -320,7 +401,7 @@ export const TradingTerminal: React.FC<TradingTerminalProps> = ({ onLockTerminal
       absorptionEngineRef.current.clear();
       shiftDetectorRef.current.clear();
       heatmapEngineRef.current.clear();
-      bubbleManagerRef.current.clear();
+      bigTradesEngineRef.current.clear();
       aiOrchestrator.resetForSymbol(nextSym);
       aiOrchestrator.clearMessages();
       chartRef.current?.clearChart();
@@ -329,12 +410,12 @@ export const TradingTerminal: React.FC<TradingTerminalProps> = ({ onLockTerminal
     setPreferences((prev) => {
       const next = { ...prev, ...patch };
 
-      // Keep showBubbles and bubbles.enabled in sync
-      if (patch.showBubbles !== undefined) {
-        next.bubbles = { ...next.bubbles, enabled: patch.showBubbles };
+      // Keep showBigTrades and bigTrades.enabled in sync
+      if (patch.showBigTrades !== undefined) {
+        next.bigTrades = { ...next.bigTrades, enabled: patch.showBigTrades };
       }
-      if (patch.bubbles?.enabled !== undefined) {
-        next.showBubbles = patch.bubbles.enabled;
+      if (patch.bigTrades?.enabled !== undefined) {
+        next.showBigTrades = patch.bigTrades.enabled;
       }
 
       // Keep showFootprint and footprint.enabled in sync
@@ -380,9 +461,20 @@ export const TradingTerminal: React.FC<TradingTerminalProps> = ({ onLockTerminal
         deltaProfileEngineRef.current.updateSettings(next.deltaProfile);
       }
 
+      // Keep showCvd and cvd.enabled in sync
+      if (patch.showCvd !== undefined) {
+        next.cvd = { ...next.cvd, enabled: patch.showCvd };
+      }
+      if (patch.cvd?.enabled !== undefined) {
+        next.showCvd = patch.cvd.enabled;
+      }
+
       indexedDBCache.savePreferences(next);
-      if (patch.bubbles || patch.showBubbles !== undefined) {
-        bubbleManagerRef.current.updateSettings(next.bubbles);
+      if (patch.bigTrades || patch.showBigTrades !== undefined) {
+        bigTradesEngineRef.current.updateSettings(next.bigTrades);
+      }
+      if (patch.cvd || patch.showCvd !== undefined) {
+        cvdEngineRef.current.updateSettings(next.cvd);
       }
       if (patch.heatmap || patch.showHeatmap !== undefined) {
         heatmapEngineRef.current.updateSettings(next.heatmap);
@@ -401,17 +493,63 @@ export const TradingTerminal: React.FC<TradingTerminalProps> = ({ onLockTerminal
   const [renderedCandles, setRenderedCandles] = useState<Candle[]>([]);
   const currentInstrumentKeyRef = useRef<string>('');
   const currentSymbolKeyRef = useRef<string>('');
+  const lastRenderedSyncRef = useRef<number>(0);
+  const lastFootprintSyncRef = useRef<number>(0);
+  const lastAbsorptionSyncRef = useRef<number>(0);
+  const lastLiveTradeTimeRef = useRef<number>(0);
+  const lastOrderBookUpdateTimeRef = useRef<number>(0);
+
+  /**
+   * Synchronizes all live analytical engines (Footprint, Delta Profile, Absorption, React Candle Prop)
+   * whenever an active candle updates or a new bar opens, eliminating manual refreshes.
+   */
+  const syncLiveEnginesOnCandleUpdate = useCallback(
+    (activeBar: Candle, isNewBar: boolean = false) => {
+      if (!activeBar || activeBar.time <= 0) return;
+      const now = Date.now();
+      const prefs = preferencesRef.current;
+      const inst = InstrumentRegistry.getInstrument(prefs.symbol, prefs.exchange);
+
+      if (inst.supportsFootprint) {
+        footprintEngineRef.current.updateLiveCandle(activeBar, orderBookRef.current);
+      }
+      deltaProfileEngineRef.current.updateLiveCandle(activeBar);
+
+      // Periodically keep Delta Profile synced with Footprint candle levels
+      if (isNewBar || now - lastFootprintSyncRef.current >= 1200) {
+        lastFootprintSyncRef.current = now;
+        if (inst.supportsFootprint) {
+          deltaProfileEngineRef.current.syncFromFootprint(footprintEngineRef.current.getAllCandles());
+        }
+      }
+
+      // Periodically sync candle-based structural Absorption when new bar forms or active candle evolves
+      if (prefs.showAbsorption && (isNewBar || now - lastAbsorptionSyncRef.current >= 8000)) {
+        lastAbsorptionSyncRef.current = now;
+        if (latestCandlesRef.current.length >= 3 && typeof absorptionEngineRef.current.seedFromCandles === 'function') {
+          absorptionEngineRef.current.seedFromCandles(latestCandlesRef.current);
+        }
+      }
+
+      // Sync React renderedCandles prop immediately on new bar or throttled every ~1.2s for COB/Delta/GEX props
+      if (isNewBar || now - lastRenderedSyncRef.current >= 1200) {
+        lastRenderedSyncRef.current = now;
+        setRenderedCandles([...latestCandlesRef.current]);
+      }
+    },
+    []
+  );
 
   const seedEngines = useCallback((candles: any[], symbol: string, timeframe: any, exchange: ExchangeId) => {
     const instrument = InstrumentRegistry.getInstrument(symbol, exchange);
-    deltaProfileEngineRef.current.setInstrument(symbol, exchange, preferences.timeframe);
-
-    if (instrument.supportsBubbles) {
-      bubbleManagerRef.current.setTimeframe(timeframe);
-      bubbleManagerRef.current.seedFromCandles(candles);
-    } else {
-      bubbleManagerRef.current.clear();
-    }
+    deltaProfileEngineRef.current.setInstrument(symbol, exchange, timeframe);
+    bigTradesEngineRef.current.setInstrument(symbol, exchange, timeframe, instrument.priceTick);
+    cvdEngineRef.current.setInstrument(symbol, exchange, timeframe);
+    cvdEngineRef.current.syncCandles(candles);
+    const sessionVol = Array.isArray(candles)
+      ? candles.reduce((acc, c) => acc + (Number.isFinite(c?.volume) ? c.volume : 0), 0)
+      : 0;
+    bigTradesEngineRef.current.setSessionVolumeReference(sessionVol > 0 ? sessionVol : null);
 
     if (instrument.supportsFootprint) {
       footprintEngineRef.current.setTimeframe(timeframe);
@@ -636,18 +774,33 @@ export const TradingTerminal: React.FC<TradingTerminalProps> = ({ onLockTerminal
           indexedDBCache.saveCandles(symbol, timeframe, merged, exchange);
           seedEngines(merged, symbol, timeframe, exchange);
 
-          // Ingest recent trades if supported
+          // Ingest recent & historical trades if supported (never reconstruct Big Trades from OHLC)
           const instrument = InstrumentRegistry.getInstrument(symbol, exchange);
-    deltaProfileEngineRef.current.setInstrument(symbol, exchange, preferences.timeframe);
+          deltaProfileEngineRef.current.setInstrument(symbol, exchange, preferences.timeframe);
           if (instrument.supportsTrades) {
             adapter.fetchRecentTrades(symbol, 500).then((trades) => {
               if (symbol !== preferencesRef.current.symbol) return;
+              bigTradesEngineRef.current.ingestHistoricalTrades(trades);
+              cvdEngineRef.current.ingestHistoricalTrades(trades);
               trades.forEach((t) => {
-                bubbleManagerRef.current.addTrade(t);
                 footprintEngineRef.current.addTrade(t);
                 deltaProfileEngineRef.current.addTrade(t);
               });
             }).catch(() => {});
+
+            if (
+              instrument.supportsBigTrades &&
+              typeof adapter.fetchAggTrades === 'function' &&
+              validFresh.length > 0
+            ) {
+              const startMs = validFresh[0].time * 1000;
+              const endMs = validFresh[validFresh.length - 1].time * 1000;
+              adapter.fetchAggTrades(symbol, startMs, endMs, 1000).then((aggTrades) => {
+                if (symbol !== preferencesRef.current.symbol || !Array.isArray(aggTrades)) return;
+                bigTradesEngineRef.current.ingestHistoricalTrades(aggTrades);
+                cvdEngineRef.current.ingestHistoricalTrades(aggTrades);
+              }).catch(() => {});
+            }
           }
         }
 
@@ -702,6 +855,19 @@ export const TradingTerminal: React.FC<TradingTerminalProps> = ({ onLockTerminal
         latestCandlesRef.current = merged;
         setRenderedCandles(merged);
         chartRef.current?.prependOlderCandles(olderCandles);
+
+        // Lazy historical Big Trades fetch when user scrolls backward
+        const adapter = getAdapter(preferencesRef.current.exchange);
+        const inst = InstrumentRegistry.getInstrument(symbol, preferencesRef.current.exchange);
+        if (inst.supportsBigTrades && typeof adapter.fetchAggTrades === 'function') {
+          const histStartMs = olderCandles[0].time * 1000;
+          const histEndMs = endTime * 1000;
+          adapter.fetchAggTrades(symbol, histStartMs, histEndMs, 1000).then((aggTrades) => {
+            if (symbol !== preferencesRef.current.symbol || !Array.isArray(aggTrades)) return;
+            bigTradesEngineRef.current.ingestHistoricalTrades(aggTrades);
+            cvdEngineRef.current.ingestHistoricalTrades(aggTrades);
+          }).catch(() => {});
+        }
       } else {
         hasReachedEarliestHistoryRef.current = true;
       }
@@ -719,7 +885,7 @@ export const TradingTerminal: React.FC<TradingTerminalProps> = ({ onLockTerminal
     const adapter = getAdapter(exchange);
     const orderBook = orderBookRef.current;
     const heatmap = heatmapEngineRef.current;
-    const bubbles = bubbleManagerRef.current;
+    const bigTrades = bigTradesEngineRef.current;
     const shiftDetector = shiftDetectorRef.current;
 
     // Reset latestCandlesRef when switching symbol, exchange, or timeframe!
@@ -744,7 +910,6 @@ export const TradingTerminal: React.FC<TradingTerminalProps> = ({ onLockTerminal
       currentSymbolKeyRef.current = symbolKey;
       orderBook.reset();
       heatmap.clear();
-      bubbles.clear();
       shiftDetector.clear();
       deltaProfileEngineRef.current.clear();
       aiOrchestrator.resetForSymbol(symbol);
@@ -758,13 +923,26 @@ export const TradingTerminal: React.FC<TradingTerminalProps> = ({ onLockTerminal
       prevSliceRef.current = null;
     }
 
-    bubbles.setTimeframe(preferences.timeframe);
+    const instrument = InstrumentRegistry.getInstrument(symbol, exchange);
+    bigTrades.setInstrument(symbol, exchange, preferences.timeframe, instrument.priceTick);
+    cvdEngineRef.current.setInstrument(symbol, exchange, preferences.timeframe);
     footprintEngineRef.current.setTimeframe(preferences.timeframe);
+
+    // Recover latest monotonic CVD checkpoint from Redis without blocking UI
+    fetch(`/api/cvd/state?exchange=${encodeURIComponent(exchange)}&instrument=${encodeURIComponent(symbol)}&resetMode=${encodeURIComponent(preferencesRef.current.cvd.resetMode)}`, {
+      signal: AbortSignal.timeout(1500),
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data?.state && preferencesRef.current.symbol === symbol) {
+          cvdEngineRef.current.reconcileRemoteSnapshot(data.state);
+        }
+      })
+      .catch(() => {});
     if (typeof absorptionEngineRef.current.setTimeframe === 'function') {
       absorptionEngineRef.current.setTimeframe(preferences.timeframe);
     }
 
-    const instrument = InstrumentRegistry.getInstrument(symbol, exchange);
     deltaProfileEngineRef.current.setInstrument(symbol, exchange, preferences.timeframe);
 
     // Set tick size from instrument definition
@@ -804,6 +982,7 @@ export const TradingTerminal: React.FC<TradingTerminalProps> = ({ onLockTerminal
     adapter.connect(symbol, preferences.timeframe, {
       onDepthUpdate: (update) => {
         if (!instrument.supportsOrderBook) return;
+        lastOrderBookUpdateTimeRef.current = Date.now();
         orderBook.handleDepthUpdate(update, adapter, symbol);
       },
       onTrade: (trade) => {
@@ -815,7 +994,7 @@ export const TradingTerminal: React.FC<TradingTerminalProps> = ({ onLockTerminal
 
         if (isGoldTarget) {
           if (!isGoldTrade) return;
-        } else if (trSym !== targetSym) {
+        } else if (!InstrumentRegistry.symbolsMatch(trSym, targetSym)) {
           return;
         }
 
@@ -855,12 +1034,18 @@ export const TradingTerminal: React.FC<TradingTerminalProps> = ({ onLockTerminal
         }
 
         const prefs = preferencesRef.current;
+        const inst = InstrumentRegistry.getInstrument(preferencesRef.current.symbol, preferencesRef.current.exchange);
+        lastLiveTradeTimeRef.current = Date.now();
+
         // Consume resting limit liquidity at the traded price so COB and prices move dynamically!
         orderBook.consumeLiquidity(trade.price, trade.quantity, trade.side);
-        if (prefs.showBubbles) bubbles.addTrade(trade);
-        if (prefs.showLiquidityShifts) shiftDetector.recordTrade(trade);
-        if (prefs.showHeatmap) heatmap.recordTrade(trade);
-        if (prefs.showFootprint || prefs.chartMode === 'footprint') {
+
+        // Always keep live session engines fed so enabling any tool later shows live data immediately without manual refresh
+        if (inst.supportsHeatmap) {
+          shiftDetector.recordTrade(trade);
+          heatmap.recordTrade(trade);
+        }
+        if (inst.supportsFootprint) {
           footprintEngineRef.current.addTrade(trade);
         }
         if (prefs.showAbsorption) {
@@ -869,7 +1054,6 @@ export const TradingTerminal: React.FC<TradingTerminalProps> = ({ onLockTerminal
         deltaProfileEngineRef.current.addTrade(trade);
 
         // Keep latestCandlesRef synchronized on every tick
-        const inst = InstrumentRegistry.getInstrument(trade.symbol || preferencesRef.current.symbol, preferencesRef.current.exchange);
         const session = MarketSessionService.getSessionInfo(inst.marketSchedule);
         const tfSec = TIMEFRAME_SECONDS[preferencesRef.current.timeframe] || 60;
         const tradeSec = Math.floor((trade.timestamp || Date.now()) / 1000);
@@ -878,22 +1062,37 @@ export const TradingTerminal: React.FC<TradingTerminalProps> = ({ onLockTerminal
         const isStreamGoverned = isGoldTarget || targetSym.includes('NAS') || targetSym.includes('NDX');
         if (isStreamGoverned) {
           // For stream-governed instruments (XAUUSD, NAS100), the candlestick OHLC and price scale
-          // are governed exclusively by the authoritative TradingView stream via onKline.
-          // Trades only contribute volume to the forming candle, and feed order-flow engines (Delta Profile, Footprint, COB).
+          // are governed by the authoritative TradingView stream via onKline and live execution trades.
+          // Trades contribute volume and live tick updates to the forming candle and order-flow engines.
           if (!session.isOpen || MarketSessionService.isCandleInClosedSession(inst.marketSchedule, barTime)) {
             return;
           }
           if (latestCandlesRef.current.length > 0) {
+            let isNewBar = false;
             const last = latestCandlesRef.current[latestCandlesRef.current.length - 1];
             if (last.time === barTime) {
               last.volume = (last.volume || 0) + (trade.quantity || 0);
+              last.close = trade.price;
+              last.high = Math.max(last.high, trade.price);
+              last.low = Math.min(last.low > 0 ? last.low : trade.price, trade.price);
+            } else if (last.time < barTime) {
+              isNewBar = true;
+              latestCandlesRef.current.push({
+                time: barTime,
+                open: trade.price,
+                high: trade.price,
+                low: trade.price,
+                close: trade.price,
+                volume: trade.quantity || 0,
+              });
             }
             const active = latestCandlesRef.current[latestCandlesRef.current.length - 1];
-            if (inst.supportsFootprint) {
-              footprintEngineRef.current.updateLiveCandle(active, orderBookRef.current);
-            }
-            deltaProfileEngineRef.current.updateLiveCandle(active);
+            chartRef.current?.updateLiveCandle(active);
+            syncLiveEnginesOnCandleUpdate(active, isNewBar);
           }
+          chartRef.current?.updateTickPrice(trade.price, trade.timestamp);
+          bigTrades.addTrade(trade);
+          cvdEngineRef.current.addTrade(trade);
           return;
         }
 
@@ -909,6 +1108,7 @@ export const TradingTerminal: React.FC<TradingTerminalProps> = ({ onLockTerminal
         }
 
         if (latestCandlesRef.current.length > 0) {
+          let isNewBar = false;
           const last = latestCandlesRef.current[latestCandlesRef.current.length - 1];
           if (last.time === barTime) {
             // Canonical Invariant: Expand high and low truthfully. Never shrink or discard valid price wicks.
@@ -917,6 +1117,7 @@ export const TradingTerminal: React.FC<TradingTerminalProps> = ({ onLockTerminal
             last.close = trade.price;
             last.volume = (last.volume || 0) + (trade.quantity || 0);
           } else if (last.time < barTime) {
+            isNewBar = true;
             // New bar formed: Open is the first authentic executed trade price in the interval
             latestCandlesRef.current.push({
               time: barTime,
@@ -936,6 +1137,7 @@ export const TradingTerminal: React.FC<TradingTerminalProps> = ({ onLockTerminal
                 if (recentBars && recentBars.length > 0 && curSym === preferencesRef.current.symbol) {
                   const merged = mergeAndDeduplicateCandles(latestCandlesRef.current, recentBars, curTf);
                   latestCandlesRef.current = merged;
+                  setRenderedCandles(merged);
                   chartRef.current?.updateCandles(merged);
                 }
               }).catch(() => {});
@@ -943,13 +1145,12 @@ export const TradingTerminal: React.FC<TradingTerminalProps> = ({ onLockTerminal
           }
           const active = latestCandlesRef.current[latestCandlesRef.current.length - 1];
           chartRef.current?.updateLiveCandle(active);
-          if (inst.supportsFootprint) {
-            footprintEngineRef.current.updateLiveCandle(active, orderBookRef.current);
-          }
-          deltaProfileEngineRef.current.updateLiveCandle(active);
+          syncLiveEnginesOnCandleUpdate(active, isNewBar);
         }
 
         chartRef.current?.updateTickPrice(trade.price, trade.timestamp);
+        bigTrades.addTrade(trade);
+        cvdEngineRef.current.addTrade(trade);
       },
       onKline: (candle) => {
         if (!candle || !Number.isFinite(candle.close) || candle.close <= 0) return;
@@ -975,20 +1176,27 @@ export const TradingTerminal: React.FC<TradingTerminalProps> = ({ onLockTerminal
         }
 
         if (latestCandlesRef.current.length > 0) {
+          let isNewBar = false;
           const last = latestCandlesRef.current[latestCandlesRef.current.length - 1];
           if (last.time === alignedCandle.time) {
             // Authoritative kline reconciliation: keep true exchange open, reflect authentic exchange OHLC
-            last.open = alignedCandle.open > 0 ? alignedCandle.open : last.open;
+            // For larger timeframes (tfSec > 60), the candle OPEN is locked once the bar starts.
+            // NEVER allow subsequent 1-minute ticks or klines to overwrite the open of a larger candle!
+            const isFirstMinuteOfBar = candle.time === alignedCandle.time;
+            if (!last.open || last.open <= 0 || tfSec <= 60 || isFirstMinuteOfBar) {
+              last.open = alignedCandle.open > 0 ? alignedCandle.open : last.open;
+            }
             if (tfSec <= 60) {
               last.high = alignedCandle.high;
               last.low = alignedCandle.low;
             } else {
-              last.high = Math.max(last.high, alignedCandle.high);
-              last.low = Math.min(last.low, alignedCandle.low);
+              last.high = Math.max(last.high || alignedCandle.high, alignedCandle.high, alignedCandle.close, last.open);
+              last.low = Math.min(last.low && last.low > 0 ? last.low : alignedCandle.low, alignedCandle.low, alignedCandle.close, last.open);
             }
             last.close = alignedCandle.close;
             if (alignedCandle.volume) last.volume = Math.max(last.volume || 0, alignedCandle.volume);
           } else if (last.time < alignedCandle.time) {
+            isNewBar = true;
             // Advance to new interval: preserve authentic exchange open (never erase market gaps)
             latestCandlesRef.current.push({
               time: alignedCandle.time,
@@ -1006,6 +1214,7 @@ export const TradingTerminal: React.FC<TradingTerminalProps> = ({ onLockTerminal
                 if (recentBars && recentBars.length > 0 && curSym === preferencesRef.current.symbol) {
                   const merged = mergeAndDeduplicateCandles(latestCandlesRef.current, recentBars, curTf);
                   latestCandlesRef.current = merged;
+                  setRenderedCandles(merged);
                   chartRef.current?.updateCandles(merged);
                 }
               }).catch(() => {});
@@ -1014,10 +1223,7 @@ export const TradingTerminal: React.FC<TradingTerminalProps> = ({ onLockTerminal
           const active = latestCandlesRef.current[latestCandlesRef.current.length - 1];
           chartRef.current?.updateLiveCandle(active);
           chartRef.current?.updateTickPrice(active.close, (alignedCandle.time || Math.floor(Date.now() / 1000)) * 1000);
-          if (inst.supportsFootprint) {
-            footprintEngineRef.current.updateLiveCandle(active, orderBookRef.current);
-          }
-          deltaProfileEngineRef.current.updateLiveCandle(active);
+          syncLiveEnginesOnCandleUpdate(active, isNewBar);
         }
       },
       onConnectionChange: (state, metrics) => {
@@ -1090,6 +1296,21 @@ export const TradingTerminal: React.FC<TradingTerminalProps> = ({ onLockTerminal
                 const closedBars = valid.filter((c) => c.time < currentBarStart);
                 if (closedBars.length > 0) {
                   chartRef.current?.incrementalUpdateCandles(closedBars);
+                  if (inst.supportsFootprint) {
+                    for (const cb of closedBars) {
+                      footprintEngineRef.current.updateLiveCandle(cb, orderBookRef.current);
+                    }
+                  }
+                }
+                const formingBar = valid.find((c) => c.time === currentBarStart);
+                if (formingBar) {
+                  chartRef.current?.updateLiveCandle(formingBar);
+                  syncLiveEnginesOnCandleUpdate(formingBar, isNewBarDue);
+                } else {
+                  const active = merged[merged.length - 1];
+                  if (active) {
+                    syncLiveEnginesOnCandleUpdate(active, isNewBarDue || closedBars.length > 0);
+                  }
                 }
                 if (syncTickCount % 12 === 0) {
                   indexedDBCache.saveCandles(curSymbol, curTf, merged, curExchange);
@@ -1098,6 +1319,38 @@ export const TradingTerminal: React.FC<TradingTerminalProps> = ({ onLockTerminal
             }
           }
         } catch {}
+
+        // Self-healing Order Book & Trade backfill if WebSocket depth/trade streams pause
+        const nowMs = Date.now();
+        if (inst.supportsOrderBook && nowMs - lastOrderBookUpdateTimeRef.current > 12000) {
+          lastOrderBookUpdateTimeRef.current = nowMs;
+          orderBook.synchronize(adapter, curSymbol).catch(() => {});
+        }
+        if (inst.supportsTrades && isPeriodicSync && nowMs - lastLiveTradeTimeRef.current > 12000) {
+          adapter.fetchRecentTrades(curSymbol, 60).then((trades) => {
+            if (curSymbol !== preferencesRef.current.symbol || !Array.isArray(trades)) return;
+            bigTradesEngineRef.current.ingestHistoricalTrades(trades);
+            cvdEngineRef.current.ingestHistoricalTrades(trades);
+            for (const t of trades) {
+              if (inst.supportsFootprint) footprintEngineRef.current.addTrade(t);
+              deltaProfileEngineRef.current.addTrade(t);
+            }
+            if (inst.supportsFootprint) {
+              deltaProfileEngineRef.current.syncFromFootprint(footprintEngineRef.current.getAllCandles());
+            }
+          }).catch(() => {});
+        }
+        // Periodically checkpoint monotonic CVD state to Redis
+        if (isPeriodicSync) {
+          const snap = cvdEngineRef.current.exportStateSnapshot();
+          if (snap && snap.latestEventTimestampMs > 0) {
+            fetch('/api/cvd/state', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ snapshot: snap }),
+            }).catch(() => {});
+          }
+        }
       }
     }, 2500);
 
@@ -1209,7 +1462,7 @@ export const TradingTerminal: React.FC<TradingTerminalProps> = ({ onLockTerminal
   const handleResetView = useCallback(() => chartRef.current?.resetView(), []);
   const handleJumpToLatest = useCallback(() => chartRef.current?.jumpToLatest(), []);
   const handleOpenHeatmapSettings = useCallback(() => setIsHeatmapSettingsOpen(true), []);
-  const handleOpenBubbleSettings = useCallback(() => setIsBubbleSettingsOpen(true), []);
+  const handleOpenBigTradesSettings = useCallback(() => setIsBigTradesSettingsOpen(true), []);
   const handleOpenVwapSettings = useCallback(() => setIsVwapSettingsOpen(true), []);
   const handleOpenDepthProfileSettings = useCallback(() => setIsDepthProfileSettingsOpen(true), []);
   const handleOpenFootprintSettings = useCallback(() => setIsFootprintSettingsOpen(true), []);
@@ -1232,6 +1485,124 @@ export const TradingTerminal: React.FC<TradingTerminalProps> = ({ onLockTerminal
   const handleClearDrawingTool = useCallback(() => {
     setActiveDrawingTool(null);
   }, []);
+
+  // Dedicated Market Refresh Action: Refreshes chart candles, COB, and all engines without altering active tools or AI
+  const handleRefreshMarketData = useCallback(async () => {
+    if (isRefreshingMarket) return;
+    setIsRefreshingMarket(true);
+
+    const symbol = preferencesRef.current.symbol;
+    const timeframe = preferencesRef.current.timeframe;
+    const exchange = preferencesRef.current.exchange;
+    const adapter = getAdapter(exchange);
+    const instrument = InstrumentRegistry.getInstrument(symbol, exchange);
+
+    try {
+      // 1. Invalidate in-flight loads so fresh network fetch is forced
+      const cacheKey = `${exchange}_${symbol}_${timeframe}`;
+      inFlightCandleLoadsRef.current.delete(cacheKey);
+
+      // 2. Fetch fresh authoritative candles
+      const tfSec = TIMEFRAME_SECONDS[timeframe] || 60;
+      let freshBars: Candle[] = [];
+      try {
+        const rawBars = await adapter.fetchHistoricalCandles(symbol, timeframe, undefined, undefined, 300);
+        if (Array.isArray(rawBars) && rawBars.length > 0) {
+          freshBars = rawBars
+            .filter((c) =>
+              Number.isFinite(c.time) && c.time > 0 &&
+              Number.isFinite(c.open) && c.open > 0 &&
+              Number.isFinite(c.high) && c.high > 0 &&
+              Number.isFinite(c.low) && c.low > 0 &&
+              Number.isFinite(c.close) && c.close > 0 &&
+              c.low <= c.high &&
+              !MarketSessionService.isCandleInClosedSession(instrument.marketSchedule, c.time)
+            )
+            .map((c) => ({
+              ...c,
+              time: (Math.floor(c.time / tfSec) * tfSec) as any,
+              high: Math.max(c.high, c.open, c.close),
+              low: Math.min(c.low, c.open, c.close),
+            }));
+        }
+      } catch (err) {
+        console.warn('[TradingTerminal] Direct adapter fetch in refresh failed, using loadCandles fallback:', err);
+      }
+
+      if (freshBars.length > 0 && symbol === preferencesRef.current.symbol) {
+        const existingFiltered = latestCandlesRef.current;
+        const merged = existingFiltered.length > 0
+          ? mergeAndDeduplicateCandles(existingFiltered, freshBars, timeframe)
+          : freshBars;
+
+        latestCandlesRef.current = merged;
+        setRenderedCandles(merged);
+        chartRef.current?.updateCandles(merged);
+        indexedDBCache.saveCandles(symbol, timeframe, merged, exchange);
+        seedEngines(merged, symbol, timeframe, exchange);
+      } else {
+        await loadCandles(symbol, timeframe, exchange);
+      }
+
+      // 3. Re-synchronize Order Book & COB snapshot
+      if (instrument.supportsOrderBook) {
+        await orderBook.synchronize(adapter, symbol);
+
+        // Re-sample order book slice for heatmap
+        const isFutures = instrument.instrumentType === 'linear_perpetual' || instrument.instrumentType === 'commodity_futures';
+        const marketType = isFutures ? 'linear_perpetual' : 'spot';
+        heatmapEngineRef.current.sampleOrderBook(orderBookRef.current, symbol, exchange, marketType, 100);
+
+        // Re-link order book to footprint & delta engines
+        footprintEngineRef.current.setOrderBook(orderBookRef.current);
+      }
+
+      // 4. Ingest recent trades to refresh Delta Profile, Footprint, and Big Trades
+      if (instrument.supportsTrades) {
+        try {
+          const trades = await adapter.fetchRecentTrades(symbol, 300);
+          if (symbol === preferencesRef.current.symbol && Array.isArray(trades)) {
+            bigTradesEngineRef.current.ingestHistoricalTrades(trades);
+            cvdEngineRef.current.ingestHistoricalTrades(trades);
+            trades.forEach((t) => {
+              footprintEngineRef.current.addTrade(t);
+              deltaProfileEngineRef.current.addTrade(t);
+            });
+            if (instrument.supportsFootprint) {
+              deltaProfileEngineRef.current.syncFromFootprint(footprintEngineRef.current.getAllCandles());
+            }
+          }
+        } catch {}
+      }
+
+      // 5. Jump chart to latest view
+      chartRef.current?.jumpToLatest();
+    } catch (err) {
+      console.warn('[TradingTerminal] Market data refresh error:', err);
+    } finally {
+      // Keep spin visible briefly for clear user feedback
+      setTimeout(() => {
+        setIsRefreshingMarket(false);
+      }, 600);
+    }
+  }, [isRefreshingMarket, getAdapter, loadCandles, seedEngines]);
+
+  // Provides latest live candles & order-book price directly from refs so AI Chat & Trade Analysis never read stale React props
+  const getLatestAIMarketContext = useCallback(() => {
+    const sym = preferencesRef.current.symbol;
+    const rawCandles = latestCandlesRef.current.length > 0 ? latestCandlesRef.current : renderedCandles;
+    const validCandles =
+      rawCandles.length > 0 && isPricePlausibleForSymbol(sym, rawCandles[rawCandles.length - 1]?.close)
+        ? rawCandles
+        : [];
+    const ob = orderBookRef.current;
+    const rawPrice =
+      ob.getLastTradedPrice() ||
+      ob.getStats().midPrice ||
+      (validCandles[validCandles.length - 1]?.close || 0);
+    const livePrice = isPricePlausibleForSymbol(sym, rawPrice) ? rawPrice : undefined;
+    return { candles: validCandles, livePrice };
+  }, [renderedCandles]);
 
   // GEX Options Chain & Order Book Calculation Engine
   const fetchOptionsData = useCallback(async (symbol: string) => {
@@ -1273,6 +1644,59 @@ export const TradingTerminal: React.FC<TradingTerminalProps> = ({ onLockTerminal
   useEffect(() => {
     fetchOptionsData(preferences.symbol);
   }, [preferences.symbol, preferences.exchange, fetchOptionsData]);
+
+  // Immediately synchronize any tool the instant the user enables it so manual refresh is never needed
+  useEffect(() => {
+    const candles = latestCandlesRef.current;
+    const active = candles.length > 0 ? candles[candles.length - 1] : null;
+    const inst = InstrumentRegistry.getInstrument(preferences.symbol, preferences.exchange);
+
+    if (preferences.showFootprint && inst.supportsFootprint && active) {
+      if (footprintEngineRef.current.getAllCandles().length === 0) {
+        footprintEngineRef.current.seedFromCandles(candles, orderBookRef.current);
+      } else {
+        footprintEngineRef.current.updateLiveCandle(active, orderBookRef.current);
+      }
+      footprintEngineRef.current.notifyListeners(true);
+    }
+
+    if (preferences.showHeatmap && inst.supportsHeatmap) {
+      if (heatmapEngineRef.current.getSlices().length === 0 && candles.length > 0) {
+        heatmapEngineRef.current.seedFromCandlesAndOrderBook(candles, orderBookRef.current);
+        heatmapEngineRef.current.seedHistoricalCandlesLiquidity(candles, preferences.symbol, preferences.exchange);
+      }
+      const isFutures = inst.instrumentType === 'linear_perpetual' || inst.instrumentType === 'commodity_futures';
+      heatmapEngineRef.current.sampleOrderBook(orderBookRef.current, preferences.symbol, preferences.exchange, isFutures ? 'linear_perpetual' : 'spot', 100);
+    }
+
+    if (preferences.showAbsorption && candles.length >= 3) {
+      absorptionEngineRef.current.seedFromCandles(candles);
+    }
+
+    if (preferences.showDeltaProfile) {
+      if (candles.length > 0) {
+        deltaProfileEngineRef.current.seedFromCandles(candles);
+      }
+      if (inst.supportsFootprint) {
+        deltaProfileEngineRef.current.syncFromFootprint(footprintEngineRef.current.getAllCandles());
+      }
+      deltaProfileEngineRef.current.notify();
+    }
+
+    if (preferences.showGex || preferences.showGexProfile) {
+      fetchOptionsData(preferences.symbol);
+    }
+  }, [
+    preferences.showFootprint,
+    preferences.showHeatmap,
+    preferences.showAbsorption,
+    preferences.showDeltaProfile,
+    preferences.showGex,
+    preferences.showGexProfile,
+    preferences.symbol,
+    preferences.exchange,
+    fetchOptionsData,
+  ]);
 
   // Real-Time GEX recalculation as Order Book depth updates
   useEffect(() => {
@@ -1346,10 +1770,22 @@ export const TradingTerminal: React.FC<TradingTerminalProps> = ({ onLockTerminal
         onToggleFullscreen={handleToggleFullscreen}
         isFullscreen={isFullscreen}
         onOpenHeatmapSettings={handleOpenHeatmapSettings}
-        onOpenBubbleSettings={handleOpenBubbleSettings}
+        onOpenBigTradesSettings={handleOpenBigTradesSettings}
+        bigTradesSubtitle={(() => {
+          const cap = bigTradesEngine.getCapabilityInfo();
+          if (!cap.supportsBigTrades) return `Unavailable • Quote Feed Only`;
+          const diag = bigTradesEngine.getThresholdDiagnostics();
+          return `${diag.filterMode === 'auto' ? `Auto ${diag.intensity.toUpperCase()}` : 'Manual'} • Min ${diag.calculatedMinimum} ${diag.unitLabel}`;
+        })()}
         onOpenVwapSettings={handleOpenVwapSettings}
         onOpenDepthProfileSettings={handleOpenDepthProfileSettings}
         onOpenDeltaProfileSettings={() => setIsDeltaProfileSettingsOpen(true)}
+        onOpenCvdSettings={() => setIsCvdSettingsOpen(true)}
+        cvdSubtitle={(() => {
+          const cap = cvdEngine.getCapabilityInfo();
+          if (cap.classificationMethod === 'unavailable') return 'Unavailable • Quote Feed';
+          return `${preferences.cvd.visualizationMode.toUpperCase()} • ${preferences.cvd.resetMode.toUpperCase()} • ${cap.dataQualityLabel}`;
+        })()}
         onOpenFootprintSettings={handleOpenFootprintSettings}
         onOpenAbsorptionSettings={handleOpenAbsorptionSettings}
         onOpenDiagnostics={handleOpenDiagnostics}
@@ -1363,10 +1799,23 @@ export const TradingTerminal: React.FC<TradingTerminalProps> = ({ onLockTerminal
         isAITerminalOpen={isAITerminalExpanded}
         activeDrawingTool={activeDrawingTool}
         onSelectDrawingTool={handleSelectDrawingTool}
+        onRefreshMarket={handleRefreshMarketData}
+        isRefreshingMarket={isRefreshingMarket}
+        activeTab={activeWorkspaceTab}
+        onSelectTab={setActiveWorkspaceTab}
+        hasImminentHighImpactNews={hasImminentNews}
       />
 
-      {/* Main Terminal Viewport: Left AI Panel + Right Chart Area */}
-      <div style={{ flex: 1, display: 'flex', flexDirection: 'row', position: 'relative', overflow: 'hidden' }}>
+      {/* Full-Page Dedicated News & Economic Calendar Terminal when NEWS Tab Active */}
+      {activeWorkspaceTab === 'news' && (
+        <NewsTerminal
+          currentSymbol={preferences.symbol}
+          onBackToChart={() => setActiveWorkspaceTab('chart')}
+        />
+      )}
+
+      {/* Main Terminal Viewport: Left AI Panel + Right Chart Area (kept mounted to preserve WS/CVD streams) */}
+      <div style={{ flex: 1, display: activeWorkspaceTab === 'chart' ? 'flex' : 'none', flexDirection: 'row', position: 'relative', overflow: 'hidden' }}>
         {(() => {
           const rawCandles = latestCandlesRef.current.length > 0 ? latestCandlesRef.current : renderedCandles;
           const safeCandles = (rawCandles.length > 0 && isPricePlausibleForSymbol(preferences.symbol, rawCandles[rawCandles.length - 1]?.close))
@@ -1384,6 +1833,9 @@ export const TradingTerminal: React.FC<TradingTerminalProps> = ({ onLockTerminal
               isExpanded={isAITerminalExpanded}
               onToggleExpand={handleToggleAITerminal}
               onOpenConfig={handleOpenAIConfig}
+              onRefreshMarket={handleRefreshMarketData}
+              isRefreshingMarket={isRefreshingMarket}
+              getLatestMarketContext={getLatestAIMarketContext}
             />
           );
         })()}
@@ -1395,7 +1847,7 @@ export const TradingTerminal: React.FC<TradingTerminalProps> = ({ onLockTerminal
             preferences={preferences}
             orderBook={orderBook}
             heatmapEngine={heatmapEngine}
-            bubbleManager={bubbleManager}
+            bigTradesEngine={bigTradesEngine}
             shiftDetector={shiftDetector}
             colorMapEngine={colorMapEngine}
             footprintEngine={footprintEngine}
@@ -1409,6 +1861,9 @@ export const TradingTerminal: React.FC<TradingTerminalProps> = ({ onLockTerminal
             onOpenGexSettings={handleOpenGexTerminal}
             deltaProfileEngine={deltaProfileEngineRef.current}
             onOpenDeltaProfileSettings={() => setIsDeltaProfileSettingsOpen(true)}
+            cvdEngine={cvdEngineRef.current}
+            onOpenCvdSettings={() => setIsCvdSettingsOpen(true)}
+            onOpenNewsTerminal={() => setActiveWorkspaceTab('news')}
           />
         </main>
       </div>
@@ -1422,12 +1877,109 @@ export const TradingTerminal: React.FC<TradingTerminalProps> = ({ onLockTerminal
         colorMapEngine={colorMapEngine}
       />
 
-      <BubbleSettingsModal
-        isOpen={isBubbleSettingsOpen}
-        onClose={() => setIsBubbleSettingsOpen(false)}
-        settings={preferences.bubbles}
-        onChange={(updated) => handleUpdatePreferences({ bubbles: updated })}
+      <BigTradesSettingsModal
+        isOpen={isBigTradesSettingsOpen}
+        onClose={() => setIsBigTradesSettingsOpen(false)}
+        instrumentSymbol={preferences.symbol}
+        settings={preferences.bigTrades}
+        capability={bigTradesEngine.getCapabilityInfo()}
+        diagnostics={bigTradesEngine.getThresholdDiagnostics()}
+        onChange={(updated) => handleUpdatePreferences({ bigTrades: updated })}
+        onLoadHistoricalRange={(days) => {
+          const adapter = getAdapter(preferencesRef.current.exchange);
+          const sym = preferencesRef.current.symbol;
+          const cap = bigTradesEngineRef.current.getCapabilityInfo();
+          if (cap.supportsBigTrades && typeof adapter.fetchAggTrades === 'function') {
+            const endMs = Date.now();
+            const startMs = Math.max(endMs - Math.min(days, 7) * 86_400_000, endMs - 6 * 3600_000);
+            adapter.fetchAggTrades(sym, startMs, endMs, 1000).then((agg) => {
+              if (sym === preferencesRef.current.symbol && Array.isArray(agg)) {
+                bigTradesEngineRef.current.ingestHistoricalTrades(agg);
+              }
+            }).catch(() => {});
+          }
+        }}
       />
+
+      {bigTradeAlertToast && (
+        <div
+          style={{
+            position: 'fixed',
+            bottom: 22,
+            right: 22,
+            zIndex: 80,
+            padding: '9px 14px',
+            borderRadius: 7,
+            background: 'rgba(10, 15, 28, 0.96)',
+            border: `1px solid ${bigTradeAlertToast.side === 'buy' ? '#00e5c8' : '#ff4d6d'}`,
+            boxShadow: '0 8px 24px rgba(0,0,0,0.65)',
+            color: '#f8fafc',
+            fontSize: 12,
+            fontWeight: 700,
+          }}
+        >
+          {bigTradeAlertToast.message}
+        </div>
+      )}
+
+      <CvdSettingsModal
+        isOpen={isCvdSettingsOpen}
+        onClose={() => setIsCvdSettingsOpen(false)}
+        settings={preferences.cvd}
+        capability={cvdEngine.getCapabilityInfo()}
+        onChange={(updated) => handleUpdatePreferences({ cvd: updated })}
+        onManualReset={() => {
+          const nowTs = Date.now();
+          cvdEngineRef.current.triggerManualReset(nowTs);
+          handleUpdatePreferences({
+            cvd: { ...preferencesRef.current.cvd, resetMode: 'manual', manualResetTimestampMs: nowTs },
+          });
+        }}
+      />
+
+      {cvdAlertToast && (
+        <div
+          style={{
+            position: 'fixed',
+            bottom: bigTradeAlertToast ? 68 : 22,
+            right: 22,
+            zIndex: 80,
+            padding: '9px 14px',
+            borderRadius: 7,
+            background: 'rgba(10, 15, 28, 0.96)',
+            border: '1px solid #38bdf8',
+            boxShadow: '0 8px 24px rgba(0,0,0,0.65)',
+            color: '#f8fafc',
+            fontSize: 12,
+            fontWeight: 700,
+          }}
+        >
+          {cvdAlertToast.message}
+        </div>
+      )}
+
+      {newsAlertToast && (
+        <div
+          onClick={() => setActiveWorkspaceTab('news')}
+          style={{
+            position: 'fixed',
+            bottom: bigTradeAlertToast || cvdAlertToast ? 114 : 22,
+            right: 22,
+            zIndex: 85,
+            padding: '10px 14px',
+            borderRadius: 7,
+            cursor: 'pointer',
+            background: 'rgba(10, 15, 28, 0.98)',
+            border: `1px solid ${newsAlertToast.impact === 'high' ? '#ef4444' : '#f59e0b'}`,
+            boxShadow: '0 10px 28px rgba(0,0,0,0.75)',
+            color: '#f8fafc',
+            fontSize: 12,
+            fontWeight: 700,
+          }}
+        >
+          {newsAlertToast.message}
+        </div>
+      )}
 
       <AbsorptionSettingsModal
         isOpen={isAbsorptionSettingsOpen}

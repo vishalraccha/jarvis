@@ -180,6 +180,7 @@ export class ComexAdapter implements IExchangeAdapter {
 
               const trade: MarketTrade = {
                 id: `gc_${t.i || `${tradeTime}_${comexPrice}`}`,
+                executionId: t.i ? `gc_${t.i}` : undefined,
                 timestamp: tradeTime,
                 price: comexPrice,
                 quantity: qty,
@@ -189,6 +190,9 @@ export class ComexAdapter implements IExchangeAdapter {
                 exchange: 'comex',
                 symbol: 'GC',
                 marketType: 'commodity_futures',
+                providerName: 'COMEX Gold Futures Activity (Live Stream)',
+                dataQuality: 'verified_exchange_trade',
+                aggressorMethod: 'exchange_flag',
               };
 
               this.messagesInSecond++;
@@ -221,6 +225,8 @@ export class ComexAdapter implements IExchangeAdapter {
 
             const trade: MarketTrade = {
               id: `gc_${data.t || data.a || tradeTime}`,
+              executionId: (data.t || data.a) ? `gc_${data.t || data.a}` : undefined,
+              sequenceId: data.a ?? data.t,
               timestamp: tradeTime,
               price: comexPrice,
               quantity: qty,
@@ -230,6 +236,9 @@ export class ComexAdapter implements IExchangeAdapter {
               exchange: 'comex',
               symbol: 'GC',
               marketType: 'commodity_futures',
+              providerName: 'COMEX Gold Futures Activity (Live Stream)',
+              dataQuality: 'verified_exchange_trade',
+              aggressorMethod: 'exchange_flag',
             };
 
             this.messagesInSecond++;
@@ -633,6 +642,10 @@ export class ComexAdapter implements IExchangeAdapter {
         exchange: 'comex',
         symbol: 'GC',
         marketType: 'commodity_futures',
+        providerName: 'CME Settlement Baseline (Offline Fallback)',
+        dataQuality: 'unavailable',
+        aggressorMethod: 'unavailable',
+        isHistorical: true,
       });
     }
     return trades;

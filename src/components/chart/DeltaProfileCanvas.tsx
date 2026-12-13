@@ -62,6 +62,7 @@ interface DeltaProfileCanvasProps {
   deltaProfileEngine: DeltaProfileEngine;
   orderBook?: OrderBookManager;
   settings: DeltaProfileSettings;
+  subscribeChartRender?: (cb: () => void) => () => void;
   width: number;
   height: number;
   candles?: Candle[];
@@ -79,6 +80,7 @@ export const DeltaProfileCanvas: React.FC<DeltaProfileCanvasProps> = ({
   deltaProfileEngine,
   orderBook,
   settings,
+  subscribeChartRender,
   width,
   height,
   candles,
@@ -150,6 +152,9 @@ export const DeltaProfileCanvas: React.FC<DeltaProfileCanvasProps> = ({
 
     timeScale.subscribeVisibleTimeRangeChange(handleRangeChange);
     timeScale.subscribeVisibleLogicalRangeChange(handleRangeChange);
+    const unsubChartRender = subscribeChartRender ? subscribeChartRender(() => {
+      isDirtyRef.current = true;
+    }) : null;
     handleRangeChange();
 
     return () => {
@@ -157,8 +162,9 @@ export const DeltaProfileCanvas: React.FC<DeltaProfileCanvasProps> = ({
         timeScale.unsubscribeVisibleTimeRangeChange(handleRangeChange);
         timeScale.unsubscribeVisibleLogicalRangeChange(handleRangeChange);
       } catch {}
+      if (unsubChartRender) unsubChartRender();
     };
-  }, [chart, deltaProfileEngine]);
+  }, [chart, deltaProfileEngine, subscribeChartRender]);
 
   // Synchronize candles when provided
   useEffect(() => {
@@ -171,7 +177,7 @@ export const DeltaProfileCanvas: React.FC<DeltaProfileCanvasProps> = ({
   // Re-render when size, settings, or candles change
   useEffect(() => {
     isDirtyRef.current = true;
-  }, [width, height, settings, candles, isCobActive, cobWidth]);
+  }, [chart, series, width, height, settings, candles, isCobActive, cobWidth, metrics]);
 
   // Main Render Loop
   const render = useCallback(() => {

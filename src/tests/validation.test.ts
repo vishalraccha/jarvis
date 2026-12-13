@@ -7,9 +7,9 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import { OrderBookManager } from '../services/orderbook/OrderBookManager';
 import { HeatmapEngine } from '../services/heatmap/HeatmapEngine';
 import { ColorMapEngine } from '../services/heatmap/ColorMap';
-import { TradeBubbleManager } from '../services/bubbles/TradeBubbleManager';
+import { BigTradesEngine } from '../services/bigTrades/BigTradesEngine';
 import { LiquidityShiftDetector } from '../services/heatmap/LiquidityShiftDetector';
-import { DEFAULT_BUBBLE_SETTINGS, DEFAULT_HEATMAP_SETTINGS } from '../types/settings';
+import { DEFAULT_BIG_TRADES_SETTINGS, DEFAULT_HEATMAP_SETTINGS } from '../types/settings';
 import { DepthSnapshot, MarketTrade } from '../types/market';
 import { IExchangeAdapter } from '../services/exchange/ExchangeAdapter';
 
@@ -202,15 +202,18 @@ describe('3. Colormap Determinism & Cutoff Validation', () => {
   });
 });
 
-describe('4. Trade Bubbles & Aggressor Side Classification', () => {
-  let bubbleManager: TradeBubbleManager;
+describe('4. Big Trades & Aggressor Side Classification', () => {
+  let bigTrades: BigTradesEngine;
 
   beforeEach(() => {
-    bubbleManager = new TradeBubbleManager({
-      ...DEFAULT_BUBBLE_SETTINGS,
-      minTradeNotional: 1000,
-      aggregationIntervalMs: 200,
+    bigTrades = new BigTradesEngine({
+      ...DEFAULT_BIG_TRADES_SETTINGS,
+      enabled: true,
+      calculationMode: 'separate',
+      filterMode: 'manual',
+      manualMinVolume: 0.05,
     });
+    bigTrades.setInstrument('BTCUSDT', 'binance', '1m', 0.01);
   });
 
   it('classifies buyer vs seller aggressor correctly according to Binance maker flag', () => {
@@ -223,10 +226,12 @@ describe('4. Trade Bubbles & Aggressor Side Classification', () => {
       notional: 6500,
       side: 'buy',
       isBuyerMaker: false,
+      dataQuality: 'verified_exchange_trade',
+      aggressorMethod: 'exchange_flag',
     };
-    const buyBubble = bubbleManager.addTrade(buyTrade);
-    expect(buyBubble).not.toBeNull();
-    expect(buyBubble!.dominantSide).toBe('buy');
+    const buyEvent = bigTrades.addTrade(buyTrade);
+    expect(buyEvent).not.toBeNull();
+    expect(buyEvent!.side).toBe('buy');
 
     // isBuyerMaker = true -> Buyer is maker -> Seller is taker -> Aggressive Sell
     const sellTrade: MarketTrade = {
@@ -237,96 +242,92 @@ describe('4. Trade Bubbles & Aggressor Side Classification', () => {
       notional: 13000,
       side: 'sell',
       isBuyerMaker: true,
+      dataQuality: 'verified_exchange_trade',
+      aggressorMethod: 'exchange_flag',
     };
-    const sellBubble = bubbleManager.addTrade(sellTrade);
+    const sellEvent = bigTrades.addTrade(sellTrade);
 
-    expect(sellBubble).not.toBeNull();
-    expect(sellBubble!.dominantSide).toBe('sell');
+    expect(sellEvent).not.toBeNull();
+    expect(sellEvent!.side).toBe('sell');
   });
 
-  it('filters dust trades below minimum notional threshold', () => {
+  it('filters dust trades below manual minimum volume threshold', () => {
     const dustTrade: MarketTrade = {
       id: '99',
       timestamp: 2000,
       price: 65000,
       quantity: 0.001,
-      notional: 65, // < 1000 USD
+      notional: 65,
       side: 'buy',
       isBuyerMaker: false,
+      dataQuality: 'verified_exchange_trade',
     };
-    const res = bubbleManager.addTrade(dustTrade);
-    expect(res).toBeNull();
+    bigTrades.addTrade(dustTrade);
+    expect(bigTrades.getVisibleEvents(1000, 3000).length).toBe(0);
   });
 
   it('scales radius within configured min and max bounds', () => {
-    const largeBubble = {
-      id: 'b1',
-      timestamp: 1000,
-      price: 65000,
-      buyQty: 10,
-      sellQty: 0,
-      totalQty: 10,
-      totalNotional: 650000,
-      buyRatio: 1.0,
-      tradeCount: 5,
-      dominantSide: 'buy' as const,
-    };
-    const r = bubbleManager.calculateRadius(largeBubble, DEFAULT_BUBBLE_SETTINGS);
-    expect(r).toBeGreaterThanOrEqual(DEFAULT_BUBBLE_SETTINGS.minRadiusPx);
-    expect(r).toBeLessThanOrEqual(DEFAULT_BUBBLE_SETTINGS.maxRadiusPx);
+    const active = bigTrades.getActiveSettings();
+    const r = bigTrades.calculateBubbleRadiusPx(10, [{ quantity: 10 }], active);
+    expect(r).toBeGreaterThanOrEqual(active.minBubbleSizePx / 2);
+    expect(r).toBeLessThanOrEqual(active.maxBubbleSizePx);
   });
 
-  it('dynamically filters visible bubbles based on minTradeNotional adjustment', () => {
-    // Add small trade ($2,000) and large trade ($50,000)
-    bubbleManager.addTrade({
+  it('dynamically filters visible events based on manualMinVolume adjustment', () => {
+    bigTrades.addTrade({
       id: 'small',
       timestamp: 1000,
-      price: 65000,
-      quantity: 0.0308,
-      notional: 2000,
-      side: 'buy',
-      isBuyerMaker: false,
-    });
-    bubbleManager.addTrade({
-      id: 'large',
-      timestamp: 2000,
-      price: 65000,
-      quantity: 0.7692,
-      notional: 50000,
-      side: 'sell',
-      isBuyerMaker: true,
-    });
-
-    // When threshold is $1,000, both are visible
-    const lowThresholdBubbles = bubbleManager.getVisibleBubbles(500, 3000, {
-      ...DEFAULT_BUBBLE_SETTINGS,
-      minTradeNotional: 1000,
-    });
-    expect(lowThresholdBubbles.length).toBe(2);
-
-    // When user adjusts threshold to $25,000, only the large trade is visible
-    const highThresholdBubbles = bubbleManager.getVisibleBubbles(500, 3000, {
-      ...DEFAULT_BUBBLE_SETTINGS,
-      minTradeNotional: 25000,
-    });
-    expect(highThresholdBubbles.length).toBe(1);
-    expect(highThresholdBubbles[0].totalNotional).toBeGreaterThanOrEqual(25000);
-  });
-
-  it('notifies subscribers immediately when trades are added', () => {
-    let notified = false;
-    bubbleManager.subscribe(() => {
-      notified = true;
-    });
-
-    bubbleManager.addTrade({
-      id: 'notify_test',
-      timestamp: 3000,
       price: 65000,
       quantity: 0.1,
       notional: 6500,
       side: 'buy',
       isBuyerMaker: false,
+      dataQuality: 'verified_exchange_trade',
+    });
+    bigTrades.addTrade({
+      id: 'large',
+      timestamp: 2000,
+      price: 65000,
+      quantity: 1.5,
+      notional: 97500,
+      side: 'sell',
+      isBuyerMaker: true,
+      dataQuality: 'verified_exchange_trade',
+    });
+
+    const lowThreshold = bigTrades.getVisibleEvents(500, 3000, {
+      ...bigTrades.getActiveSettings(),
+      enabled: true,
+      filterMode: 'manual',
+      manualMinVolume: 0.05,
+    });
+    expect(lowThreshold.length).toBe(2);
+
+    const highThreshold = bigTrades.getVisibleEvents(500, 3000, {
+      ...bigTrades.getActiveSettings(),
+      enabled: true,
+      filterMode: 'manual',
+      manualMinVolume: 1.0,
+    });
+    expect(highThreshold.length).toBe(1);
+    expect(highThreshold[0].quantity).toBeGreaterThanOrEqual(1.0);
+  });
+
+  it('notifies subscribers immediately when trades are added', () => {
+    let notified = false;
+    bigTrades.subscribe(() => {
+      notified = true;
+    });
+
+    bigTrades.addTrade({
+      id: 'notify_test',
+      timestamp: 3000,
+      price: 65000,
+      quantity: 0.5,
+      notional: 32500,
+      side: 'buy',
+      isBuyerMaker: false,
+      dataQuality: 'verified_exchange_trade',
     });
 
     expect(notified).toBe(true);

@@ -32,6 +32,14 @@ export interface LatencyMetrics {
 
 export type TradeSide = 'buy' | 'sell' | 'unknown';
 
+export type MarketTradeDataQuality =
+  | 'verified_exchange_trade'
+  | 'estimated_aggressor'
+  | 'partial_historical'
+  | 'mbo_order_level'
+  | 'quote_tick_only'
+  | 'unavailable';
+
 export interface MarketTrade {
   id: string;
   timestamp: number;       // Milliseconds
@@ -43,6 +51,18 @@ export interface MarketTrade {
   exchange?: ExchangeId | string;
   symbol?: string;
   marketType?: MarketType;
+  executionId?: string;
+  sequenceId?: string | number;
+  tradeCondition?: string;
+  providerName?: string;
+  dataQuality?: MarketTradeDataQuality;
+  aggressorMethod?: 'exchange_flag' | 'quote_rule' | 'tick_rule' | 'unavailable';
+  isHistorical?: boolean;
+  bidAtTrade?: number;
+  askAtTrade?: number;
+  isMbo?: boolean;
+  mboOrderId?: string;
+  mboAction?: 'resting' | 'aggressive' | 'iceberg_child' | 'unknown';
 }
 
 export interface OrderBookLevel {

@@ -12,8 +12,10 @@ import { OrderBookManager } from '../orderbook/OrderBookManager';
 import { FootprintEngine } from '../footprint/FootprintEngine';
 import { AbsorptionEngine } from '../absorption/AbsorptionEngine';
 import { HeatmapEngine } from '../heatmap/HeatmapEngine';
-import { TradeBubbleManager } from '../bubbles/TradeBubbleManager';
+import { BigTradesEngine } from '../bigTrades/BigTradesEngine';
+import { CvdEngine } from '../cvd/CvdEngine';
 import { DeltaProfileEngine } from '../deltaProfile/DeltaProfileEngine';
+import { newsClientService } from '../news/NewsClientService';
 import { InstrumentIdentityService } from '../market/InstrumentIdentity';
 import { isPricePlausibleForSymbol } from '../../utils/priceSanity';
 import {
@@ -41,23 +43,26 @@ export class AIToolRegistry {
   private footprintEngine: FootprintEngine | null = null;
   private absorptionEngine: AbsorptionEngine | null = null;
   private heatmapEngine: HeatmapEngine | null = null;
-  private bubbleManager: TradeBubbleManager | null = null;
+  private bigTradesEngine: BigTradesEngine | null = null;
   private deltaProfileEngine: DeltaProfileEngine | null = null;
+  private cvdEngine: CvdEngine | null = null;
 
   public setContext(engines: {
     orderBook?: OrderBookManager | null;
     footprintEngine?: FootprintEngine | null;
     absorptionEngine?: AbsorptionEngine | null;
     heatmapEngine?: HeatmapEngine | null;
-    bubbleManager?: TradeBubbleManager | null;
+    bigTradesEngine?: BigTradesEngine | null;
     deltaProfileEngine?: DeltaProfileEngine | null;
+    cvdEngine?: CvdEngine | null;
   }): void {
     if (engines.orderBook !== undefined) this.orderBook = engines.orderBook;
     if (engines.footprintEngine !== undefined) this.footprintEngine = engines.footprintEngine;
     if (engines.absorptionEngine !== undefined) this.absorptionEngine = engines.absorptionEngine;
     if (engines.heatmapEngine !== undefined) this.heatmapEngine = engines.heatmapEngine;
-    if (engines.bubbleManager !== undefined) this.bubbleManager = engines.bubbleManager;
+    if (engines.bigTradesEngine !== undefined) this.bigTradesEngine = engines.bigTradesEngine;
     if (engines.deltaProfileEngine !== undefined) this.deltaProfileEngine = engines.deltaProfileEngine;
+    if (engines.cvdEngine !== undefined) this.cvdEngine = engines.cvdEngine;
   }
 
   /**
@@ -394,10 +399,48 @@ export class AIToolRegistry {
 
     const currentClose = candles[n - 1].close;
     const firstClose = candles[Math.max(0, n - 20)].close;
-    const isUptrend = currentClose > firstClose && currentClose > vwap;
-    const isDowntrend = currentClose < firstClose && currentClose < vwap;
+    const midTermClose = candles[Math.max(0, n - 6)].close;
 
-    const trend = isUptrend ? 'UPTREND' : isDowntrend ? 'DOWNTREND' : 'RANGING';
+    // Check consecutive candle directions
+    let consecutiveRed = 0;
+    let consecutiveGreen = 0;
+    for (let i = n - 1; i >= 0; i--) {
+      if (candles[i].close < candles[i].open) {
+        if (consecutiveGreen === 0) consecutiveRed++;
+        else break;
+      } else if (candles[i].close > candles[i].open) {
+        if (consecutiveRed === 0) consecutiveGreen++;
+        else break;
+      } else {
+        break;
+      }
+    }
+
+    // Dynamic short and medium EMA estimates
+    let ema9 = currentClose;
+    let ema21 = currentClose;
+    if (n >= 3) {
+      const k9 = 2 / (Math.min(n, 9) + 1);
+      const k21 = 2 / (Math.min(n, 21) + 1);
+      ema9 = candles[0].close;
+      ema21 = candles[0].close;
+      for (let i = 1; i < n; i++) {
+        ema9 = candles[i].close * k9 + ema9 * (1 - k9);
+        ema21 = candles[i].close * k21 + ema21 * (1 - k21);
+      }
+    }
+
+    const isUptrend =
+      (currentClose > firstClose && currentClose > vwap) ||
+      (currentClose > vwap && currentClose > midTermClose && (currentClose >= ema9 || consecutiveGreen >= 2)) ||
+      (currentClose > vwapUpper);
+
+    const isDowntrend =
+      (currentClose < firstClose && currentClose < vwap) ||
+      (currentClose < vwap && currentClose < midTermClose && (currentClose <= ema9 || consecutiveRed >= 2)) ||
+      (currentClose < vwapLower);
+
+    const trend = isUptrend && !isDowntrend ? 'UPTREND' : isDowntrend && !isUptrend ? 'DOWNTREND' : 'RANGING';
 
     const bos = isUptrend && currentClose >= swingHigh * 0.9995;
     const choch = !isUptrend && currentClose < vwapLower;
@@ -426,7 +469,7 @@ export class AIToolRegistry {
    * Deterministic Market Regime Classification
    */
   public classifyRegime(candles: CandleLike[], structure: MarketStructureAnalytics): { regime: MarketRegimeType; bias: MarketBias } {
-    if (candles.length < 5) {
+    if (candles.length < 3) {
       return { regime: 'unclear_no_trade', bias: 'NEUTRAL' };
     }
 
@@ -522,6 +565,39 @@ export class AIToolRegistry {
       }
     }
 
+    const bigTrades = this.bigTradesEngine
+      ? this.bigTradesEngine.getAIAnalytics(validCandles, currentPrice)
+      : undefined;
+
+    const cvd = this.cvdEngine
+      ? this.cvdEngine.getAIAnalytics()
+      : undefined;
+
+    let newsRisk = undefined;
+    try {
+      const nr = newsClientService.getCachedOrSyncRiskSummary(symbol);
+      const activePred = nr.postReleasePrediction || nr.preReleasePrediction;
+      const statSummary = activePred
+        ? activePred.status === 'VALIDATED' && activePred.validationMetrics
+          ? `${activePred.modelType} (${activePred.horizon}): UP=${Math.round((activePred.probUp || 0) * 100)}%, DOWN=${Math.round((activePred.probDown || 0) * 100)}%, OOS Acc=${Math.round(activePred.validationMetrics.accuracy * 100)}% (N=${activePred.validationMetrics.sampleSize})`
+          : `${activePred.status}: ${activePred.reasonIfUnavailable || 'Insufficient validated history'}`
+        : undefined;
+      newsRisk = {
+        instrument: nr.instrument,
+        riskLevel: nr.riskLevel,
+        shouldWarnBeforeEntry: nr.shouldWarnBeforeEntry,
+        shouldBlockPaperSignals: nr.shouldBlockPaperSignals,
+        riskReason: nr.riskReason,
+        nextHighImpactTitle: nr.nextHighImpactEvent?.title,
+        nextHighImpactCurrency: nr.nextHighImpactEvent?.currency,
+        minutesToNextHighImpact: nr.minutesToNextHighImpact,
+        recentReleaseTitle: nr.recentReleasedHighImpact?.title,
+        recentReleaseActual: nr.recentReleasedHighImpact?.actual ?? null,
+        recentReleaseForecast: nr.recentReleasedHighImpact?.forecast ?? null,
+        statisticalPredictionSummary: statSummary,
+      };
+    } catch {}
+
     let sumRange = 0;
     const recent = validCandles.slice(-14);
     for (const c of recent) sumRange += c.high - c.low;
@@ -542,6 +618,9 @@ export class AIToolRegistry {
       footprint,
       absorption,
       deltaProfile,
+      bigTrades,
+      cvd,
+      newsRisk,
     };
   }
 }
